@@ -613,7 +613,11 @@ pub(super) fn answered(
     let mut rounds = Vec::new();
     for (was, now) in before.iter().zip(&repairs.revisions) {
         for mut red in all(dir)? {
-            if red.end != End::Open && red.is_of(was.of.as_str(), was.head.as_str()).is_ok() {
+            // The request names the round. It may be at another head that makes the same
+            // change, and an earlier one keeps its answer.
+            let is_own = red.is_of(was.of.as_str(), was.head.as_str()).is_ok()
+                || red.subject == was.of && red.repair.is_none();
+            if red.end != End::Open && is_own {
                 red.repair_at(now.head.as_str());
                 rounds.push((red, false));
             }

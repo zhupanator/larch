@@ -13,7 +13,7 @@ use super::{
     discovering::add_architecture,
     driving::{Ledger, Out, keep, load, save, text, written},
     keeping::Keeper,
-    local_findings::{Past, Told, known, past},
+    local_findings::{Past, Told, known, marked, past},
     records::Records,
     settling::{self, Begin, CLAIMS, Held as Round, Launcher, Settled, Trees, again},
 };
@@ -21,7 +21,7 @@ use larch_core::{
     OrderedJson,
     implement_epic::{
         epic_snapshot::{
-            Carried, Pinned, Role, Snapshot, Source, Touched, file_name,
+            Carried, Handed, Pinned, Role, Snapshot, Source, Touched, file_name, is_kept_private,
             map::{Judged, Map},
         },
         grand_result::{GrandResult, with_gaps},
@@ -37,7 +37,7 @@ use larch_core::{
         material::{PrChange, patches},
         panel::{Panel, Reviewer},
         record::write,
-        settling::{Material, files_named},
+        settling::{Material, files_named, word},
         subject::{Assignment, Commit, Digest, ItemId, Party, Place, Revision},
     },
 };
@@ -217,7 +217,7 @@ impl Review<'_> {
         self.hold_map(&map)?;
         let earlier = past(&self.kept().before(Some(&self.place()))?)?;
         let material = material(self.snapshot, &map, &BTreeMap::new())?;
-        let inventories: Vec<Inventory> = earlier.iter().map(|it| it.claims.clone()).collect();
+        let inventories = marked(&earlier)?;
         let found = match self.found(&map, (&inventories, &material), calls, discover)? {
             Ok(found) => found,
             Err(stand) => return Ok(stand),
@@ -763,7 +763,10 @@ does what they say."
 const SCOPE: &str = scope!(
     "`epic/carried.json` has what the children's reviews and the last cycle handed on, whole: last \
 repairs that nobody checked, disagreements, serious defects that are open and gaps. One that is kept \
-private is there only for a reviewer that has to examine it."
+private is there only for a reviewer that has to examine it. `epic/left.md`, where it exists, has the \
+claims that two engineers left without a repair in those reviews, each with both their last reasons. \
+Don't raise one again without new evidence. That is one of three things, and your finding says which: \
+another way to the same effect, a file that changed since, or a severity that they didn't consider."
 );
 
 /// The same for who settles the claims, and may know no earlier judgment.
@@ -771,7 +774,10 @@ const SETTLING_SCOPE: &str = scope!(
     "`epic/carried.md` has the facts and the evidence of what the children's reviews and the last \
 cycle handed on. None of it is settled for you. `epic/changes/` also has the patch of each PR and of \
 each later commit of others that touches a file which these claims name. Where `epic/repairs/` is \
-there, it has what the repairs changed."
+there, it has what the repairs changed. `epic/left.md`, where it exists, has the claims that were left \
+without a repair in the children's reviews, with the reasons. A claim that raises one again counts only \
+with new evidence: another way to the same effect, a file that changed since, or a severity that the \
+reasons didn't consider. Without it, `leave`, and name the entry."
 );
 
 /// `material` for who settles the claims: of what was handed on it has the facts alone, by
@@ -819,6 +825,54 @@ pub fn handed_on(items: &[&Carried]) -> Result<String, String> {
     Ok(format!("{text}\n"))
 }
 
+/// Put into `material` what the children's reviews left without a repair: of those that
+/// `snapshot` has, and `more` that landed after it.
+pub fn add_leaves(material: &mut Files, snapshot: &Snapshot, more: &[Carried]) {
+    let known = &snapshot.gathered.leaves;
+    let is_new = |it: &&Carried| !known.iter().any(|one| one.id == it.id);
+    let all: Vec<&Carried> = (known.iter()).chain(more.iter().filter(is_new)).collect();
+    material.retain(|(name, _)| name != LEFT_ALONE);
+    if !all.is_empty() {
+        material.push((LEFT_ALONE.to_owned(), left_alone(&all)));
+    }
+}
+
+/// Where [`left_alone`] stands beside a brief.
+const LEFT_ALONE: &str = "epic/left.md";
+
+/// The file `epic/left.md`: what the children's reviews left without a repair, and why. Of a
+/// review that told of something about security it has the number alone.
+fn left_alone(leaves: &[&Carried]) -> String {
+    let mut text = String::from("# Left without a repair\n");
+    let (private, shown): (Vec<&Carried>, Vec<&Carried>) =
+        leaves.iter().partition(|it| is_kept_private(&it.id));
+    for one in shown {
+        let Handed::Disagreement(left) = &one.what else {
+            continue;
+        };
+        let from = one.step.as_deref().unwrap_or("the last cycle");
+        let _ = writeln!(text, "\n## {}, from {from}\n", one.id);
+        for about in &left.about {
+            let _ = writeln!(text, "- {}", about.replace('\n', "\n  "));
+        }
+        let end = left.said.last().map(|it| it.exchange);
+        for said in &left.said {
+            let why = word(&said.verdict).replace('\n', "\n  ");
+            let gone = if Some(said.exchange) == end {
+                ""
+            } else {
+                " (no answer after this one)"
+            };
+            let _ = writeln!(text, "- {why}{gone}");
+        }
+        let _ = writeln!(text, "- decided by {}", left.decided_by);
+    }
+    if !private.is_empty() {
+        let _ = writeln!(text, "\n{} more are kept private.", private.len());
+    }
+    text
+}
+
 /// What every reviewer of the epic reads: paths beside its brief, and texts.
 /// `described` has the titles and descriptions that were read since the snapshot.
 ///
@@ -839,6 +893,7 @@ pub fn material(
     files.push((MAP_READ.to_owned(), write(map)?));
     let carried: Vec<&Carried> = snapshot.gathered.carried.iter().collect();
     files.push((CARRIED.to_owned(), handed_on(&carried)?));
+    add_leaves(&mut files, snapshot, &[]);
     let mut changes = String::new();
     for one in &snapshot.gathered.changes {
         let commit = |it: &Option<Commit>| it.as_ref().map_or("?", Commit::as_str).to_owned();

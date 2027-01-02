@@ -286,6 +286,7 @@ mod review_engine_tests {
     fn the_check_of_a_repair_judges_what_its_review_left() {
         let items = carried_from(&left()).expect("items");
         let subject = Subject {
+            leaves: Vec::new(),
             paths: std::collections::BTreeMap::new(),
             kept: false,
             only_repairs: false,
@@ -311,6 +312,7 @@ mod review_engine_tests {
             cause: due.cause.clone(),
             done: true,
             why: "the reader takes half".to_owned(),
+            cases: Vec::new(),
         };
         let mut verdicts: Vec<Checks> = repairs.due.iter().map(verdict).collect();
         assert_eq!(subject.harms(&verdicts), Ok(Vec::new()));
@@ -337,9 +339,10 @@ mod review_engine_tests {
         let verdicts: Vec<Checks> = repairs.due.iter().map(not_done).collect();
         let harms = subject.harms(&verdicts).expect("harms");
         assert_eq!(harms[0].severity, Severity::Critical);
-        // What was left after the discussion is settled, and nobody judges it once more.
+        // What was left after the discussion is settled, and is told apart.
         rest.disagreements[0].outcome = Settled::Left;
-        assert_eq!(carried_from(&rest).expect("items"), []);
+        let items = carried_from(&rest).expect("items");
+        assert!(items.len() == 1 && items[0].is_leave(), "{items:?}");
     }
 
     fn left() -> Left {
@@ -389,6 +392,7 @@ mod review_engine_tests {
                 item: item_id("2"),
                 severity: Severity::Critical,
                 why: "no repair is possible here".to_owned(),
+                changed: Vec::new(),
             }],
             gaps: vec![Gap {
                 reviewer: party("child-proposer"),

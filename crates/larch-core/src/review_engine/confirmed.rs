@@ -41,7 +41,8 @@ pub struct OwnersWord {
     /// The check and the head it ran at.
     pub check: String,
     pub says: String,
-    /// The directory of its record.
+    /// The run that it is of: its name in the step's checks, whose directory can move, and
+    /// when it began.
     pub record: String,
     /// The end of its output; `None` for a run by hand, of which larch saw nothing.
     #[serde(skip)]

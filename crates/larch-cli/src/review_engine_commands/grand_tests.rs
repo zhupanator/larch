@@ -13,7 +13,7 @@ pub mod review_engine_grand_tests {
             cost::prices::Billing,
             epic_snapshot::{
                 Carried, Change, Child, Collected, Gathered, Handed, LaterEdit, Pinned, Role,
-                Snapshot, Source, Touched, TreePath, criteria,
+                Snapshot, Source, Touched, TreePath, criteria, kept_private,
                 map::{Interface, Judged, Kind, Map, inventory},
                 place, renamed,
             },
@@ -27,14 +27,16 @@ pub mod review_engine_grand_tests {
             conversation::{ATTEMPTS, Launched, Ran, RunsOn, Spent},
             evidence::Findings,
             ledger::{Answer, At, Covered, Excluded, Kind as Why, Status},
-            left::Gap,
+            left::{self, Gap},
             panel::{Panel, Reviewer},
             record::write,
             searching::{A_CLONE, Material, collect},
+            settled::{Said, Settled},
             subject::{
-                Assignment, Commit, Digest, Evidence, EvidenceKind, ItemId, Obligation, Party,
-                Revision, Unit,
+                Assignment, ClaimId, Commit, Digest, Evidence, EvidenceKind, ItemId, Obligation,
+                Party, Revision, Unit,
             },
+            verdict::{Grade, Side, Verdict},
         },
     };
     use larch_test_support::{RunFolder, git};
@@ -353,6 +355,7 @@ pub mod review_engine_grand_tests {
                 }],
             }],
             carried: Vec::new(),
+            leaves: Vec::new(),
         };
         Snapshot {
             place: place(EPIC, 1),
@@ -917,6 +920,33 @@ pub mod review_engine_grand_tests {
         assert!(asked.contains("\n- `acme/plans#1`\n"), "{asked}");
     }
 
+    /// A claim `title` that both voices left without a repair in the review of `s1`.
+    pub fn leave(id: &str, title: &str) -> Carried {
+        Carried {
+            demands: None,
+            id: ItemId::new(id).expect("id"),
+            step: Some("s1".to_owned()),
+            prs: Vec::new(),
+            what: Handed::Disagreement(left::Carried {
+                item: ItemId::new("R1-B002").expect("id"),
+                about: vec![format!("src/a.rs:3: {title}")],
+                outcome: Settled::Left,
+                said: vec![Said {
+                    by: Party::new("child-peer").expect("a party"),
+                    exchange: 1,
+                    verdict: Verdict {
+                        claim: ClaimId::new("B002").expect("a claim"),
+                        side: Side::Leave,
+                        grade: Grade::Slight,
+                        why: "src/a.rs:9 refuses it".to_owned(),
+                        changed: None,
+                    },
+                }],
+                decided_by: "both".to_owned(),
+            }),
+        }
+    }
+
     /// A voice reads the facts of what was handed on, and no earlier judgment.
     #[test]
     fn a_voice_knows_no_earlier_judgment() {
@@ -933,6 +963,7 @@ pub mod review_engine_grand_tests {
                 why: "it was out".to_owned(),
             }),
         }];
+        epic.snapshot.gathered.leaves = vec![leave("s1.leave.R1-B002", "An empty name passes")];
         epic.id = Digest::of(&write(&epic.snapshot).expect("snapshot"));
         let open = serde_json::to_string(&Judged::open(&epic.snapshot, &epic.id));
         let file = epic.folder.path().join("cycle-1").join(TO_JUDGE);
@@ -956,6 +987,12 @@ pub mod review_engine_grand_tests {
             }
             assert!(read("carried.json").is_err());
             let facts = read("carried.md").expect("facts");
+            // Both who search and who settle know what was left, and why.
+            assert!(
+                read("left.md")
+                    .expect("left")
+                    .contains("src/a.rs:9 refuses it")
+            );
             assert!(
                 facts.contains("the interface run was not examined"),
                 "{facts}"
@@ -1052,6 +1089,10 @@ pub mod review_engine_grand_tests {
             prs: Vec::new(),
             what: Handed::Named("unread:q3".to_owned()),
         }];
+        let open = leave("s1.leave.R1-B002", "An empty name passes");
+        let mut private = leave("s1.leave.R1-B003", "A token is shown");
+        private.id = kept_private(&private.id).expect("id");
+        snapshot.gathered.leaves = vec![open, private];
         let source = snapshot.gathered.sources[0].clone();
         snapshot.gathered.sources[0] = source.commented(vec![Comment {
             id: "1".to_owned(),
@@ -1061,10 +1102,22 @@ pub mod review_engine_grand_tests {
             body: "One copy.".to_owned(),
             created_at: "2026-01-01".to_owned(),
             system: false,
+            internal: false,
         }]);
         let files = material(&snapshot, &map, &BTreeMap::new()).expect("files");
         let own = files.iter().find(|(name, _)| name == "epic/carried.json");
         assert!(own.is_some_and(|(_, text)| text.contains("unread:q3")));
+        // #10762: and what was left, with the reasons, so that nobody raises it again.
+        let own = files.iter().find(|(name, _)| name == "epic/left.md");
+        let own = &own.expect("what was left").1;
+        for part in [
+            "An empty name passes",
+            "src/a.rs:9 refuses it",
+            "1 more are",
+        ] {
+            assert!(own.contains(part), "{own}");
+        }
+        assert!(!own.contains("token"), "{own}");
         // #10638: Claude Code can read the texts by these names.
         let epic = files
             .iter()

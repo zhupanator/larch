@@ -1124,6 +1124,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             body: blocks::compose_comments("costs", key, &content).remove(0),
             created_at: String::new(),
             system: false,
+            internal: false,
         }
     }
 

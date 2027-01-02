@@ -27,6 +27,26 @@ const SETTLED: &str = "rule-changes.tsv";
 /// How much of the owner's reason a question quotes. The file has the rest.
 const QUOTED: usize = 600;
 
+/// How the name begins of larch's copy of a change that a question tells in part.
+const ASKED: &str = "rule-asked-";
+
+/// What a question quotes of the `reason`: all of it, or whole sentences or words and that
+/// the rest is in `file`. Its name has the digest of the whole, which keeps two long
+/// reasons apart.
+fn quoted(reason: &str, file: &str) -> String {
+    let Some((end, _)) = reason.char_indices().nth(QUOTED) else {
+        return reason.to_owned();
+    };
+    let head = &reason[..end];
+    let sentence = head.rfind(". ").map(|at| at + 1);
+    let end = sentence.or_else(|| head.rfind(' ')).unwrap_or(end);
+    let left = reason[end..].chars().count();
+    format!(
+        "{} […] {left} more characters are left out here: {file} of the step's directory on the run's machine has the whole",
+        &reason[..end]
+    )
+}
+
 /// How the name begins of a file with a change that no question tells.
 pub(super) const RULE: &str = "rule-kept-";
 
@@ -136,7 +156,12 @@ pub(super) fn settle(
             )
         } else {
             let title = one_line(&redacted(title)?);
-            let quoted: String = one_line(&redacted(body)?).chars().take(QUOTED).collect();
+            let reason = one_line(&redacted(body)?);
+            let name = format!("{ASKED}{}.md", digest(&text));
+            let quoted = quoted(&reason, &name);
+            if quoted != reason {
+                write_atomic(&dir.join(&name), &text)?;
+            }
             format!(
                 "May step {step} change a rule of its repository? {title}. Its owner says that nothing within the rule meets the step's purpose: {quoted}"
             )

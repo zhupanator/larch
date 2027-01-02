@@ -517,6 +517,46 @@ mod review_engine_conversation_tests {
         write(&conversation).expect("a record");
     }
 
+    /// B587 of #10465: a planned call without a session is made on the account that
+    /// is there now, and the launch before it stays what it was.
+    #[test]
+    fn a_planned_call_without_a_session_takes_the_account_of_its_launch() {
+        let search = call(1, Duty::Search, 1);
+        let plan = RunsOn {
+            billing: Billing::Subscription,
+            ..on("a", "m")
+        };
+        for launched in [false, true] {
+            let mut conversation = Conversation::new(&search);
+            let chosen = launch(&mut conversation, &search, &plan);
+            if launched {
+                conversation.start(&search, TERMS).expect("started");
+                (conversation.again(&reply(&search, None, &Spent::default()))).expect("stopped");
+            }
+            let before = conversation.clone();
+            // The same account keeps what was chosen, whatever else differs.
+            let other = RunsOn {
+                billing: Billing::Subscription,
+                ..on("a", "n")
+            };
+            for same in [&plan, &other] {
+                assert_eq!(launch(&mut conversation, &search, same), chosen);
+                assert_eq!(conversation, before);
+            }
+            let now = launch(&mut conversation, &search, &on("a", "m"));
+            assert_eq!(now.runs_on, on("a", "m"));
+            assert_eq!((now.resume, now.began), (None, Began::OtherAccount));
+            conversation.start(&search, TERMS).expect("started again");
+            let ran: Vec<Billing> = (conversation.calls[0].executions.iter())
+                .map(|one| conversation.generations[one.generation].runs_on.billing)
+                .collect();
+            let all = [Billing::Subscription, Billing::Metered];
+            assert_eq!(ran, all[usize::from(!launched)..]);
+            assert!(conversation.goes_on_from(&before) && !before.goes_on_from(&conversation));
+            write(&conversation).expect("a record");
+        }
+    }
+
     /// A lost answer's work is due again, and that answer never counts.
     #[test]
     fn a_lost_answer_is_superseded_and_stays_charged() {

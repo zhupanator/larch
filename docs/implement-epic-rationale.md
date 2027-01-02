@@ -20,7 +20,7 @@ The review starts at the push and doesn't wait for CI. One after the other, the 
 
 ## Why one session a member a step
 
-A reviewer keeps one session for a step, from its search through its checks of the repairs. A reviewer that starts fresh each round reads the whole change again, raises findings it already raised and the owner already answered, and forgets why it agreed. One session holds the step's history, so a later round reviews what changed and settles what is still open, at a fraction of the tokens. Under protocol 3 there are two exceptions. The two voices answer claims in sessions of their own, so that none weighs what it found there itself. And where a large change was searched in parts, the checks begin a new session on the whole change, since no session of the search saw all of it.
+A reviewer keeps one session for a step, from its search through its checks of the repairs. A reviewer that starts fresh each round reads the whole change again, raises findings it already raised and the owner already answered, and forgets why it agreed. One session holds the step's history, so a later round reviews what changed and settles what is still open, at a fraction of the tokens. Under protocol 3 there are three exceptions. The two voices answer claims in sessions of their own, so that none weighs what it found there itself. And where a large change was searched in parts, the checks begin a new session on the whole change, since no session of the search saw all of it. And each later search has a new session: that of what changed after the first round, and that of a large change for what its first searches missed. It is given what was found before, so it needs no memory of it.
 
 ## Why nobody votes
 
@@ -30,9 +30,9 @@ What stays apart after two exchanges is repaired where one of them still names t
 
 ## Why two rounds and one last resort
 
-A frontier reviewer goes on proposing improvements for as many rounds as it gets. In 29 recent steps about half needed a third round, and nothing was gained by letting a child wait for more. The first round finds the defects and the second shows whether the repairs hold. A third is worth its price only where something serious was repaired after the second, so only such a repair opens it.
+A frontier reviewer goes on proposing improvements for as many rounds as it gets. In 29 recent steps about half needed a third round, and nothing was gained by letting a child wait for more. So the first round searches widely. Of 45 defects that four large changes had caused, one search of the whole found 23 to 25, and a search in parts 31. The second round shows whether the repairs hold, and searches only what changed since, because nobody has searched that yet. A third is worth its price only where the second one repaired something severe, or repaired a failed job or a conflict with a change to the PR's own work. Ordinary defects open no third round, or nearly every review would go to its limit.
 
-The last repairs of a review are read by nobody, whatever its number of rounds. More rounds only move that point. So the review ends, and says in a record on the PR which repairs nobody checked and what was repaired against one voice's last word. The final review of the epic reads those first. That record is what makes moving on safe, so a missing one must never look like an empty one: `none` is written, and the epic's state names the file with its digest.
+The last repairs of a review are read by nobody, whatever its number of rounds. More rounds only move that point. So the review ends, and says in a record on the PR which repairs nobody checked and what was repaired against one voice's last word. The final review of the epic examines both again, the unchecked repairs first. Only a severe repair that is known to be incomplete holds the change back, since the defect would land with it. The record is what makes moving on safe, so a missing one must never look like an empty one: `none` is written, and the epic's state names the file with its digest.
 
 ## Why the epic is reviewed as a whole
 

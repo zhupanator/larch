@@ -67,7 +67,7 @@ use larch_core::{
         conflict_round::path_list,
         cost::cli::{LOST, USAGE_FILE, baseline, token_cells, total_file_name, total_line},
         cost::prices::Billing,
-        forge::{ChangeRequest, ChangeState, Comment, Issue, RunForge},
+        forge::{ChangeRequest, ChangeState, Comment, Issue, RunForge, for_review},
         inputs,
         panel_answer::{self, CheckGround, Grammar, VoteGround},
         panel_pins::{Cli, PanelPins, Role},
@@ -2449,6 +2449,7 @@ async fn read_step(forge: &dyn RunForge, run: &Run, request: &Request) -> Result
         .comments(&issue_ref)
         .await
         .map_err(|error| format!("cannot read {issue_ref}'s comments: {error}"))?;
+    let (comments, _) = for_review(comments);
     let context = context::of_round(
         forge,
         run,
@@ -3132,6 +3133,16 @@ impl<'a> ReviewClone<'a> {
         Ok(resolved.into_iter().map(|(_, text)| text).collect())
     }
 
+    /// The tree that git makes of two commits, and the paths that it leaves in conflict.
+    pub async fn merged(&self, first: &str, second: &str) -> Result<(String, Vec<String>), String> {
+        let request = MergeTreeRequest {
+            first: git_ref(first)?,
+            second: git_ref(second)?,
+        };
+        let cli = self.git.cli()?;
+        merged_tree(cli.merge_tree(request, &self.git.cancellation).await)
+    }
+
     /// Each of [`Self::resolutions`], with its merge's first parent.
     async fn resolved(
         &self,
@@ -3168,16 +3179,7 @@ impl<'a> ReviewClone<'a> {
         };
         let mut resolved = Vec::new();
         for [merge, first, second] in merges {
-            let request = MergeTreeRequest {
-                first: git_ref(&first)?,
-                second: git_ref(&second)?,
-            };
-            let made = self
-                .git
-                .cli()?
-                .merge_tree(request, &self.git.cancellation)
-                .await;
-            let (made, conflicts) = merged_tree(made)?;
+            let (made, conflicts) = self.merged(&first, &second).await?;
             let diff = self.diff(&made, &merge, &[], false).await?;
             if diff.is_empty() && conflicts.is_empty() {
                 continue;

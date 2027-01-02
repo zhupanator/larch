@@ -225,7 +225,9 @@ mod accounts_tests {
         /// session made it, an attempt after a failed one is another, and the phases of the
         /// epic come to what all was charged.
         pub fn costs_add_up(&self) {
-            assert_eq!(self.charged_once(), self.machine.panel.reads().len());
+            let panel = &self.machine.panel;
+            let made = panel.reads().len() + panel.late_reads().len();
+            assert_eq!(self.charged_once(), made);
         }
 
         /// How many launches are charged, each of them once.
@@ -393,7 +395,8 @@ mod accounts_tests {
                 ..call.clone()
             });
             each_once("answered", &duties.collect::<Vec<_>>());
-            let given = self.plot.lock().expect("the plot").answers;
+            let late = self.machine.panel.late_reads().len();
+            let given = self.plot.lock().expect("the plot").answers + late;
             assert_eq!(answered.len(), given, "{answered:#?}");
         }
 

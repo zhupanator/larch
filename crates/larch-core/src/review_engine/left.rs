@@ -1,7 +1,7 @@
 //! What is left when a review's last round has ended.
 
 use super::{
-    claims::Inventory,
+    claims::{Group, Inventory},
     record::Record,
     repairs::{Due, Fix, Shown},
     settled::{Condition, Item, Said, Settled},
@@ -9,6 +9,7 @@ use super::{
         Assignment, Commit, Digest, Evidence, EvidenceKind, ItemId, Obligation, Party, Place,
         Revision, Severity, distinct, filled,
     },
+    verdict::Side,
 };
 use crate::private_key_line;
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,21 @@ pub struct LastRepair {
     pub reviewed: Vec<Revision>,
     /// What its push changed since the push or the review before it.
     pub changes: Vec<Touched>,
+}
+
+impl LastRepair {
+    /// Of each PR the commit that a reviewer read last, and that of the repair.
+    pub fn commits(&self) -> impl Iterator<Item = String> + '_ {
+        self.changes.iter().map(|it| {
+            let change = &it.change;
+            let read = self.reviewed.iter().find(|it| it.of == change.pr);
+            let read = read.map_or("no commit", |it| it.head.as_str());
+            format!(
+                "{}: read last at {read}, repaired at {}",
+                change.pr, change.to
+            )
+        })
+    }
 }
 
 /// What a push changed in one PR.
@@ -131,7 +147,8 @@ impl Change {
     }
 }
 
-/// An item on which the two voices ended apart, with both their last words.
+/// An item on which the two voices ended apart, or that they left without a repair, with
+/// both their last words.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Carried {
@@ -162,6 +179,35 @@ impl Carried {
             decided_by: item.apart.clone()?,
         })
     }
+
+    /// Whether the voices ended apart on it, as far as its words are there. One that fell
+    /// silent before the end is no side of it.
+    #[must_use]
+    pub fn is_split(&self) -> bool {
+        let end = self.said.last().map(|it| it.exchange);
+        let mut last = self.said.iter().filter(|it| Some(it.exchange) == end);
+        self.outcome != Settled::Left || last.any(|it| it.verdict.side != Side::Leave)
+    }
+
+    /// What goes on of `group`, which the voices left of `inventory` as `item`.
+    #[must_use]
+    pub fn left(item: ItemId, group: &Group, inventory: &Inventory) -> Self {
+        let claims = group.claims.iter().filter_map(|it| inventory.claim(it));
+        let said = &group.outcome.said;
+        let end = said.last().map(|it| it.exchange);
+        let is_alone = said.iter().filter(|it| Some(it.exchange) == end).count() == 1;
+        Self {
+            item,
+            about: (claims.map(|it| format!("{}: {}", it.at, it.title))).collect(),
+            outcome: Settled::Left,
+            said: group.outcome.last_words().cloned().collect(),
+            decided_by: if is_alone {
+                "one voice alone answered to the end, and what each said last".to_owned()
+            } else {
+                "what each voice said last".to_owned()
+            },
+        }
+    }
 }
 
 /// A serious defect that is still there.
@@ -171,6 +217,9 @@ pub struct Open {
     pub item: ItemId,
     pub severity: Severity,
     pub why: String,
+    /// The files that its repair changed, where it is kept private.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
 }
 
 /// Coverage that a reviewer owed and nobody gave.
@@ -260,6 +309,7 @@ impl Left {
             open: (self.open.iter())
                 .map(|it| Open {
                     why: kept(),
+                    changed: Vec::new(),
                     ..it.clone()
                 })
                 .collect(),

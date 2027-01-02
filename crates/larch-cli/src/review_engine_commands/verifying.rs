@@ -9,9 +9,9 @@ use super::{
     covering::{Cover, Covered, cover},
     discovering::add_architecture,
     driving::{Ended, Out, answered, counting, load, save},
-    grand::{Calls, GENERIC, Held, PEER, Settling, Stand, WHOLE, make, material},
+    grand::{Calls, GENERIC, Held, PEER, Settling, Stand, WHOLE, add_leaves, make, material},
     keeping::Keeper,
-    local_findings::{Before, known as known_defects, past, repeated},
+    local_findings::{Before, known as known_defects, marked, past, repeated, withheld},
     records::{OUTCOME, Records},
     repair_check::{Asked, check},
     settling::at_once,
@@ -21,10 +21,10 @@ use larch_core::{
         epic_check::{
             Began, Confirmed, Subject, already_named, confirmed_new, returning, verdicts,
         },
-        epic_snapshot::{Snapshot, is_kept_private, map::Map},
+        epic_snapshot::{Carried, Snapshot, is_kept_private, map::Map},
         going_on::{LateChecked, Verified},
         grand_review::Findings,
-        sorting::record::is_on,
+        sorting::record::{is_in_one_file, is_on},
     },
     review_engine::{
         call::{CallId, Duty},
@@ -71,6 +71,8 @@ pub struct Check<'a> {
     /// Whether it reads something that is kept on this machine. Nobody can tell then
     /// which of the new claims came of that, so all of them stay here.
     pub kept: bool,
+    /// What the reviews of the work that is checked left without a repair.
+    pub leaves: &'a [Carried],
 }
 
 /// What a check came to.
@@ -247,13 +249,16 @@ impl Merged<'_> {
             begin: &first,
             ..*calls
         };
-        let directions = returning(&known_defects(&earlier)?, &known) + &already_named(&noted);
+        let is_any_left = !(of.leaves.is_empty() && self.snapshot.gathered.leaves.is_empty());
+        let directions =
+            returning(&known_defects(&earlier)?, &known, is_any_left) + &already_named(&noted);
         let keeper = Keeper {
             root: self.records.root,
             subject: &of.place.subject,
             unit: &of.place.unit,
         };
         let mut material = material(self.snapshot, self.map, self.described)?;
+        add_leaves(&mut material, self.snapshot, of.leaves);
         add_architecture(&mut material, (self.snapshot, self.trees), self.changes)?;
         let checked = match self.checked(of, &keeper, (&material, &known, &directions), calls)? {
             Ok(checked) => checked,
@@ -274,12 +279,17 @@ impl Merged<'_> {
             repairs: self.changes,
             only_repairs: of.repairs.only_repairs,
         };
-        // It reads what is kept private too.
+        // It reads what is kept private too, also of earlier rounds and focused checks.
+        let mut marked = marked(&earlier)?;
+        marked.extend(known[earlier.len()..].iter().cloned());
+        let withheld = withheld(&marked)?;
         let kept = |it: &Raised| {
             let older = it.older.as_deref().unwrap_or_default();
             let mut private = self.snapshot.gathered.carried.iter();
             let said = [&*it.title, &*it.text, older];
-            of.kept || private.any(|one| is_kept_private(&one.id) && is_on(one, &it.at, &said))
+            of.kept
+                || private.any(|one| is_kept_private(&one.id) && is_on(one, &it.at, &said))
+                || withheld.iter().any(|one| is_in_one_file(&one.at, &it.at))
         };
         let found = together(of.place, (&checked, kept), &known)?;
         let settled = match settling.settled(&found, &earlier, calls)? {
@@ -370,6 +380,7 @@ impl Merged<'_> {
                     runs_on,
                     material: &material,
                     repairs: &repairs,
+                    dispute: None,
                     holds: &|session| (calls.holds)(session),
                     ledger: calls.ledger,
                     lost,
@@ -410,6 +421,7 @@ impl Merged<'_> {
             repairs: &repairs,
             note: &subject.note(),
             kept: subject.is_kept(),
+            leaves: &subject.leaves,
         };
         let outcome = match self.settled(&of, true, calls)? {
             Ok((outcome, _)) => outcome,
@@ -445,6 +457,7 @@ impl Merged<'_> {
             repairs: &subject.repairs(&[])?,
             note: &subject.note(),
             kept: subject.is_kept(),
+            leaves: &subject.leaves,
         };
         let outcome = match self.check(&of, calls)? {
             Ok(outcome) => outcome,

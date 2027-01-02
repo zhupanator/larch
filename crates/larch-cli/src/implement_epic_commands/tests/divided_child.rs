@@ -4,7 +4,7 @@
 mod divided_child_tests {
     use super::super::{
         child_panel::child_panel_tests::{Child, TEXT, commit, has, write},
-        child_review::child_review_tests::{ITEM, REPAIR, request},
+        child_review::child_review_tests::{FINDING, ITEM, REPAIR, agreed, repaired, request},
         names,
     };
     use crate::implement_epic_commands::{cleaning::clones_dir, review_first::child_inputs::given};
@@ -80,6 +80,7 @@ mod divided_child_tests {
                     "reviewer child-generic part-1-of-2 empty",
                     "reviewer child-generic part-2-of-2 empty",
                     "reviewer child-proposer empty",
+                    "reviewer child-generic missed empty",
                 ]
                 .map(str::to_owned)
                 .to_vec()
@@ -94,7 +95,11 @@ mod divided_child_tests {
                 })
                 .count()
         };
-        assert_eq!(briefs.len(), 3);
+        assert_eq!(briefs.len(), 4);
+        // The last one follows, and has the whole.
+        assert!(briefs[3].1.contains("`known.md`"));
+        assert!(!briefs[..3].iter().any(|it| it.1.contains("known.md")));
+        assert_eq!(has("codex", [false, false]), 1);
         assert_eq!(has("codex", [true, false]), 1);
         assert_eq!(has("codex", [false, true]), 1);
         assert_eq!(has("sonnet", [false, false]), 1);
@@ -103,12 +108,52 @@ mod divided_child_tests {
             "child-generic-part-1-of-2",
             "child-generic-part-2-of-2",
             "child-proposer",
+            "child-generic-missed",
         ] {
             assert!(clones.join(format!("review-{reads}")).is_dir(), "{reads}");
         }
     }
 
-    /// Whoever searched a part settles what is disputed in a new conversation on the whole.
+    /// The search after the others gets what they found. Without its answer there is no
+    /// review, as without a part's. Asked again, it gets the list that it had.
+    #[test]
+    fn what_the_parts_missed_is_searched_for_with_their_findings() {
+        for had in [None, Some("# The list that it was asked with first\n")] {
+            let (child, _, head) = of(&LARGE);
+            let kept = child.step_dir().join("review-1/known.md");
+            if let Some(had) = had {
+                let dir = kept.parent().expect("a folder");
+                fs::create_dir_all(dir).expect("the review's folder");
+                fs::write(&kept, had).expect("the list");
+            }
+            let known = Arc::new(Mutex::new(Vec::new()));
+            let read = known.clone();
+            child.machine.panel.answer_by(move |program, stage| {
+                let of_all = fs::read_to_string(stage.join("known.md")).ok();
+                let is_last = of_all.is_some();
+                read.lock().expect("the lists").extend(of_all);
+                Some(if is_last {
+                    "I can't.".to_owned()
+                } else if program == "sonnet" {
+                    format!("<<<IMPLEMENT-EPIC-ANSWER\nheads: {head}\n{FINDING}\nIMPLEMENT-EPIC-ANSWER>>>")
+                } else {
+                    format!("<<<IMPLEMENT-EPIC-ANSWER\nheads: {head}\nresult: none\nread: src/one.rs\nfindings: 0\nIMPLEMENT-EPIC-ANSWER>>>")
+                })
+            });
+            let job = child.job();
+            let missed = "reviewer child-generic missed failed ";
+            assert!(has(&job, missed), "{:?}", job.lines);
+            assert!(!child.step_dir().join("review-1/claims.json").exists());
+            let lists = known.lock().expect("the lists").clone();
+            // Two attempts of the reviewer and two of its stand-in, each asked twice.
+            assert_eq!(lists.len(), 8);
+            let first = had.unwrap_or("The login is dropped");
+            assert!(lists.iter().all(|it| it.contains(first)), "{lists:?}");
+            assert_eq!(fs::read_to_string(&kept).expect("the list"), lists[0]);
+        }
+    }
+
+    /// The voices and the check read the whole. A large repair is searched in parts too.
     #[test]
     fn a_divided_review_goes_on_with_the_whole() {
         let child = Child::new();
@@ -116,16 +161,36 @@ mod divided_child_tests {
             write(&child.own, name, &"1\n".repeat(lines));
         }
         commit(&child.own, "More of it");
-        let (child, _) = child.opened(TEXT);
+        let (child, pr) = child.opened(TEXT);
         let head = child.head();
-        child.found();
+        child.finds();
         child.finds_nothing("codex", &head);
-        assert_eq!(child.fixed().division.parts.len(), 2);
+        child.finds_nothing("codex", &head);
         child.both_say(REPAIR);
+        assert_eq!(child.fixed().division.parts.len(), 2);
         assert_eq!(child.job().code, 0);
         let repair = request(&child.first());
         let asked = fs::read_to_string(repair.evidence).expect("the request");
         assert!(asked.contains(ITEM), "{asked}");
+
+        for (name, lines) in LARGE {
+            write(&child.own, name, &"2\n".repeat(lines / 2));
+        }
+        let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+        let taken = child.answers(&repair.id, &repaired(ITEM, &head));
+        taken.expect("taken");
+        child.checked(&head, ITEM);
+        agreed(&child.first(), 2);
+        let late = child.machine.panel.late_reads();
+        let briefs = late.iter().map(|read| {
+            let stage = Path::new(read.rsplit(' ').next().expect("a stage"));
+            fs::read_to_string(stage.join("brief.md")).expect("the brief")
+        });
+        let briefs: Vec<String> = briefs.collect();
+        for (file, _) in LARGE {
+            let of = briefs.iter().filter(|it| is_part(it, file));
+            assert_eq!((of.count(), briefs.len()), (1, 2), "{file}");
+        }
     }
 
     /// A smaller change has one search of each reviewer, and no warning.
@@ -221,6 +286,7 @@ mod divided_child_tests {
                     body: "A note.".to_owned(),
                     created_at: String::new(),
                     system: false,
+                    internal: number == "8",
                 };
                 let mut state = forge.state();
                 let noted = state.issues.get_mut(&issue).expect("the issue");
@@ -263,8 +329,8 @@ mod divided_child_tests {
                 assert_eq!(
                     text.ok()
                         .map(|it| (it.contains("Its work."), it.contains("A note."))),
-                    // A note on GitLab can be internal.
-                    number.map(|_| (true, kind == github))
+                    // One for members alone isn't shown.
+                    number.map(|it| (true, it != "8"))
                 );
             }
         }

@@ -10,7 +10,7 @@
 
 ## The epic
 
-Each child's change was reviewed alone, if at all. Don't make that review again: look for what it couldn't see. `epic/carried.json` says what those reviews left: repairs that nobody checked, disagreements, open defects, and parts that nobody reviewed. Look there again. One that is kept private is only there when `assigned.md` lists it. Beside that, look for what only the whole shows: parts that disagree, a requirement that fell between two children, a recovery that works in each part and not in the whole, one fault made in several places.
+Each child's change was reviewed alone, if at all. Don't make that review again: look for what it couldn't see. `epic/carried.json` says what those reviews left: repairs that nobody checked, disagreements, open defects, and parts that nobody reviewed. Look there again, first at the repairs that nobody checked. One that is kept private is only there when `assigned.md` lists it. What they discussed and left without a repair is in `epic/left.md`, where it exists, with the reasons: raise it again only with new evidence. Beside that, look for what only the whole shows: parts that disagree, a requirement that fell between two children, a recovery that works in each part and not in the whole, one fault made in several places.
 
 A bug counts when the epic's landed work introduces it, makes it reachable or makes it worse in the final trees, or leaves a requirement unmet. Later work of others is context. Read the code and the tests themselves: the map only says where to begin, and can be wrong. Follow at least one complete scenario through the final code, from its start to its end.
 
@@ -36,7 +36,7 @@ Your last answer left out, or didn't show, what `assigned.md` lists now. Don't m
 
 ## A later round
 
-`epic/earlier.md` lists the claims that earlier rounds of this review have raised. Don't report again what was raised on these trees or is closed. Look elsewhere: in code, cases and scenarios that they don't touch, and for relatives of each, the same mistake in another place.
+`epic/earlier.md` lists the claims that earlier rounds of this review have raised. Don't report again what was raised on these trees or is closed. Look elsewhere: in code, cases and scenarios that they don't touch, and for relatives of each, the same mistake in another place. Under `Not shown` it counts claims that are another reviewer's alone: what you find is yours to report, whether it is one of them or not.
 
 What was kept in an earlier cycle has been repaired since, or should have been. Report one of those again if it is still there or back, with its place and failure in the same words.
 

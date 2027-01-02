@@ -7,9 +7,9 @@ mod epic_snapshot_tests {
     use crate::{
         AuditIssue, AuditSnapshot, AuditSource, audit_snapshot_sha256, diagnose_audit_ledger,
         implement_epic::{
-            epic_check::left_harms,
+            epic_check::{left_due, left_harms},
             landed::{How, Paths},
-            sorting::record::is_on,
+            sorting::record::{is_in_one_file, is_on},
             table::StepKind,
         },
         review_engine::{
@@ -235,6 +235,7 @@ mod epic_snapshot_tests {
                 ),
             ],
             carried: carried_by(&second, &StateTable::default()).expect("items"),
+            leaves: Vec::new(),
         }
     }
 
@@ -1144,6 +1145,7 @@ After the list.
                     .collect(),
                 changes: vec![change.clone()],
                 carried: Vec::new(),
+                leaves: Vec::new(),
             });
         }
         assert_eq!(grown.changes, now.changes);
@@ -1328,6 +1330,7 @@ After the list.
             item: item(),
             severity: Severity::Blocking,
             why: "no test shows it".to_owned(),
+            changed: Vec::new(),
         });
         assert_eq!(open.facts(), ["no test shows it"]);
         let gap = Handed::Gap(Gap {
@@ -1348,7 +1351,10 @@ After the list.
     }
 
     fn repair(cause: Cause) -> LastRepair {
-        let evidence = by_a_test();
+        let by = |test: &str| Evidence {
+            reference: test.to_owned(),
+            ..by_a_test().remove(0)
+        };
         LastRepair {
             due: Due {
                 cause,
@@ -1362,16 +1368,42 @@ After the list.
             fix: Fix {
                 commit: commit(2),
                 change: "the call".to_owned(),
-                failed: Shown::By(evidence.clone()),
-                cases: vec![evidence.clone()],
-                nearby: Shown::By(evidence.clone()),
-                recovery: Shown::By(evidence),
+                failed: Shown::By(vec![by("the failure")]),
+                cases: vec![vec![by("the example")]],
+                nearby: Shown::By(vec![by("the neighbours")]),
+                recovery: Shown::By(vec![by("the recovery")]),
                 elsewhere: "nowhere".to_owned(),
                 no_test: None,
                 left: None,
             },
             reviewed: Vec::new(),
             changes: Vec::new(),
+        }
+    }
+
+    /// However a place is written, its file is the same.
+    #[test]
+    fn two_places_in_one_file_are_told() {
+        for (one, other, is_it) in [
+            ("src/a.rs:1", "`src/a.rs`:30-32", true),
+            ("src/a.rs:1, src/b.rs:2", "src/b.rs", true),
+            ("**src/a_b.rs:24**", "src/a_b.rs:30", true),
+            ("[src/a.rs:24](src/a.rs#L24)", "src/a.rs#L30", true),
+            ("[src/a.rs](src/a.rs#L24)", "src/a.rs:30", true),
+            ("[Makefile](Makefile#L3)", "Makefile:30", true),
+            ("src/a.rs:1", "src/a.rss:1", false),
+            (
+                "app/[[...slug]]/page.tsx:24",
+                "app/[[...slug]]/page.tsx:30",
+                true,
+            ),
+            ("src/page (1).tsx:4", "src/page (1).tsx:9", true),
+            ("the rule in Makefile", "the text in src/a.rs", false),
+            ("Makefile", "a~app@main/Makefile:3", true),
+            ("a~app@main/src/a.rs:1", "a~lib@main/src/a.rs:1", false),
+            ("a~app@main/src/a.rs:1", "a~app@old/src/a.rs:7", true),
+        ] {
+            assert_eq!(is_in_one_file(one, other), is_it, "{one} {other}");
         }
     }
 
@@ -1443,12 +1475,51 @@ After the list.
             cause: Cause::Item(ItemId::new("left-1").expect("an item")),
             done: false,
             why: "it is still wrong".to_owned(),
+            cases: Vec::new(),
         };
+        // Of a private one the files too, whatever their names, also where the check is the
+        // first to tell that it is private.
+        let mut private = changed.clone();
+        private.id = kept_private(&private.id).expect("an item");
+        let telling = Checked {
+            why: "an attacker steals the credential".to_owned(),
+            ..verdict.clone()
+        };
+        for (one, verdict, is_it) in [
+            (private, &verdict, true),
+            (changed.clone(), &telling, true),
+            (changed, &verdict, false),
+        ] {
+            let mut carried = vec![one];
+            let harms = left_harms(&carried, std::slice::from_ref(verdict)).expect("harms");
+            found_wrong(&mut carried, &harms, 1).expect("marked");
+            assert_eq!(is_kept_private(&carried[0].id), is_it);
+            for at in ["src/b.rs:4", "src/[id]/page (1).tsx:4", "Makefile:8"] {
+                assert_eq!(is_on(&carried[0], at, &[]), is_it, "{at}");
+            }
+            assert!(!is_on(&carried[0], "src/c.rs:4", &[]));
+        }
         let mut carried = vec![of(code)];
         let harms = left_harms(&carried, &[verdict]).expect("harms");
         found_wrong(&mut carried, &harms, 1).expect("marked");
         assert!(matches!(carried[0].what, Handed::Open(_)));
         assert!(!carried[0].is_about_words());
+    }
+
+    /// A check of this alone has the commits too, and the test that its author names.
+    fn a_check_is_told(what: Handed, facts: &[String], commits: &str) {
+        let one = Carried {
+            id: ItemId::new("s1.last-repair.7b-1").expect("an id"),
+            step: Some("s1".to_owned()),
+            prs: Vec::new(),
+            what,
+            demands: None,
+        };
+        let (_, told) = left_due(&one, 1).expect("a condition");
+        assert!(told.contains(commits), "{told}");
+        for shown in &facts[facts.len() - 4..] {
+            assert!(told.contains(shown), "{shown}: {told}");
+        }
     }
 
     #[test]
@@ -1492,10 +1563,35 @@ After the list.
                 why: "it was out".to_owned(),
             }],
         };
-        // What was left apart is settled: the record alone has it.
         // The repair's own evidence is a fact too.
-        let facts = Handed::Repair(Box::new(left.repairs[0].clone())).facts();
-        assert!(facts.contains(&"test a test: it passes".to_owned()));
+        let mut first = left.repairs[0].clone();
+        let revision = |head| Revision {
+            of: "a/app!7".to_owned(),
+            base: commit(1),
+            head: commit(head),
+        };
+        first.reviewed = vec![revision(3)];
+        first.changes = vec![left::Touched {
+            change: left::Change {
+                pr: "a/app!7".to_owned(),
+                from: commit(3),
+                to: commit(2),
+                digest: Digest::of("it"),
+            },
+            paths: Vec::new(),
+            equivalent: false,
+        }];
+        let handed = Handed::Repair(Box::new(first));
+        let facts = handed.facts();
+        // Whoever looks first at what nobody checked has both commits.
+        let both = format!(
+            "a/app!7: read last at {}, repaired at {}",
+            commit(3),
+            commit(2)
+        );
+        assert_eq!(facts[0], both);
+        a_check_is_told(handed, &facts, &both);
+        assert!(facts.contains(&"test the example: it passes".to_owned()));
         let ids = |left: &Left| -> Vec<String> {
             let items = carried_from(left).expect("items");
             items.iter().map(|it| it.id.to_string()).collect()
@@ -1506,6 +1602,7 @@ After the list.
                 "s1.repair.job-CI-a-b",
                 "s1.repair.job-CI-a-b.2",
                 "s1.disagreement.7b-1",
+                "s1.leave.7b-2",
                 "s1.gap.epic-generic.whole",
             ]
         );
@@ -1513,7 +1610,14 @@ After the list.
             place: place(EPIC, 1),
             ..left
         };
-        assert_eq!(ids(&cycle)[2], "cycle-1.disagreement.7b-1");
+        // What a cycle left is among the claims of its rounds.
+        assert_eq!(
+            ids(&cycle)[2..],
+            [
+                "cycle-1.disagreement.7b-1",
+                "cycle-1.gap.epic-generic.whole"
+            ]
+        );
     }
 
     /// Code can handle such words too (I-Gate-1).
@@ -1558,6 +1662,7 @@ After the list.
                         item: ItemId::new("s1.q3").expect("an item"),
                         severity: Severity::Blocking,
                         why,
+                        changed: Vec::new(),
                     }),
                     demands: None,
                 };

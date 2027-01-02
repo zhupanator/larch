@@ -2,13 +2,15 @@
 pub mod review_engine_rounds_tests {
     use super::super::{
         call::{CallId, Duty},
-        checked::{Checked, Raised, Verdict},
+        checked::{Checked, Dispute, Raised, Verdict},
         claims::{Group, Inventory, Outcome, Sorting},
+        division::SINCE,
+        gate::Agreed,
         left::{Cause, Change, Gap, Left, Touched},
         record::{Record, RecordRef, read, write},
         remainder::{any, file_name, in_form, is_of, read_parts, read_remainder, remainder},
         repairs::{Due, Push, Repairs, answered},
-        rounds::{History, Next, Round},
+        rounds::{History, LAST_SEARCH, Next, Opens, Round},
         settled::{Condition, Contest, Contested, Counts, Item, Said, Settled, Settlement},
         subject::{
             Assignment, ClaimRef, Commit, Digest, Evidence, EvidenceKind, FindingRef, ItemId,
@@ -231,6 +233,16 @@ pub mod review_engine_rounds_tests {
             self.settle(items);
         }
 
+        /// What the last round settled to repair is severe.
+        pub fn severe(&mut self) {
+            let settlement = self.last().settlement.as_mut().expect("a settlement");
+            for item in &mut settlement.items {
+                if let Settled::Repair { severity, .. } = &mut item.outcome {
+                    *severity = Severity::Critical;
+                }
+            }
+        }
+
         fn settle(&mut self, items: Vec<Item>) {
             let round = self.number();
             let claims = self.last().claims.clone().expect("claims");
@@ -272,7 +284,11 @@ pub mod review_engine_rounds_tests {
                     ..change
                 })
                 .collect();
-            self.last().repairs.push(Push { repairs, changes });
+            self.last().repairs.push(Push {
+                repairs,
+                changes,
+                seen: Vec::new(),
+            });
         }
 
         /// The check of the last repairs, which are `done` or not, with `new`
@@ -291,8 +307,14 @@ pub mod review_engine_rounds_tests {
                 verdict.done = done;
             }
             let before = self.claims();
+            let mut claims = check.inventory(&before).expect("claims");
+            if round == LAST_SEARCH {
+                let mut search = call(round, Duty::Search, "child-generic");
+                search.assignment = Assignment::new(SINCE).expect("assignment");
+                claims.answered.push(search);
+            }
             self.rounds.push(Round {
-                claims: Some(check.inventory(&before).expect("claims")),
+                claims: Some(claims),
                 checked: Some(check),
                 ..Round::default()
             });
@@ -371,9 +393,11 @@ pub mod review_engine_rounds_tests {
                     cause: due.cause.clone(),
                     done: true,
                     why: "the test shows it".to_owned(),
+                    cases: Vec::new(),
                 })
                 .collect(),
             raised,
+            dispute: None,
         }
     }
 
@@ -390,7 +414,20 @@ pub mod review_engine_rounds_tests {
         assert_eq!(child.next(), Ok(Next::Settle { round: 1 }));
         child.sorted(&[Side::File, Side::Leave]);
         assert_eq!(child.next(), Ok(agreed(1)));
-        assert!(child.left().expect("left").is_empty());
+        // What both voices left goes to the final review with what each said last.
+        let left = child.left().expect("left");
+        assert_eq!(left.check(), Ok(()));
+        let [one] = &left.disagreements[..] else {
+            panic!("{left:?}");
+        };
+        assert_eq!(
+            (one.item.as_str(), &one.outcome),
+            ("R1-B002", &Settled::Left)
+        );
+        assert_eq!((one.about.len(), one.said.len()), (1, 2));
+        assert!(!one.is_split());
+        let text = remainder(&left).expect("its text").concat();
+        assert!(text.contains("## Left: R1-B002\n"), "{text}");
 
         // Two: the repair is done.
         let mut child = Child::searched('a', 1);
@@ -404,8 +441,12 @@ pub mod review_engine_rounds_tests {
         assert_eq!(ended.next(), Ok(agreed(2)));
         assert!(ended.left().expect("left").is_empty());
 
-        // Three: it is not done, and goes on under its own
+        // Three: it is severe and not done, and goes on under its own
         // condition, beside a new claim.
+        child.rounds.truncate(1);
+        child.last().repairs.clear();
+        child.severe();
+        child.repaired('b', &[]);
         child.checked(false, 1);
         assert_eq!(child.next(), Ok(Next::Settle { round: 2 }));
         child.sorted(&[KEEP]);
@@ -417,6 +458,11 @@ pub mod review_engine_rounds_tests {
         assert_eq!(names, ["R1-B001", "R2-B001"]);
         child.repaired('c', &[]);
         assert_eq!(child.next(), Ok(Next::Check { round: 3 }));
+        let opened = child.history(|history| history.opened(3));
+        assert_eq!(
+            opened,
+            Some(Opens::Incomplete(ItemId::new("R1-B001").expect("item")))
+        );
         child.checked(true, 1);
         child.sorted(&[KEEP]);
         child.settled(true, false);
@@ -434,6 +480,132 @@ pub mod review_engine_rounds_tests {
         assert_eq!((&change.from, &change.to), (&commit('c'), &commit('d')));
         assert_eq!(left.disagreements.len(), 1);
         assert_eq!(left.disagreements[0].item.as_str(), "R2-B001");
+    }
+
+    /// Only what is severe, or repairs a job or a conflict, opens the last round. All else
+    /// that round 2 repairs is left to the epic's review (#10762).
+    #[test]
+    fn the_last_round_is_rare() {
+        let repaired = |severe: bool, done: bool, new: usize| {
+            let mut child = Child::searched('a', 1);
+            child.sorted(&[KEEP]);
+            child.settled(true, false);
+            if severe {
+                child.severe();
+            }
+            child.repaired('b', &[]);
+            child.checked(done, new);
+            if new > 0 {
+                child.sorted(&[KEEP]);
+                child.settled(true, false);
+            }
+            child
+        };
+        for (done, new, left) in [(false, 0, 1), (true, 1, 1), (false, 1, 2)] {
+            let mut child = repaired(false, done, new);
+            child.repaired('c', &[]);
+            assert_eq!(child.next(), Ok(agreed(2)), "{done} {new}");
+            let remains = child.left().expect("left");
+            assert_eq!(remains.repairs.len(), left, "{done} {new}");
+            assert_eq!(remains.repairs[0].reviewed, at('b'));
+            let change = &remains.repairs[0].changes[0].change;
+            assert_eq!((&change.from, &change.to), (&commit('b'), &commit('c')));
+            // What repairs the red CI after that is checked, and the rest with it.
+            child.repaired('d', &[due(job("CI/test"))]);
+            assert_eq!(child.next(), Ok(Next::Check { round: 3 }));
+        }
+        let mut late = repaired(false, true, 1);
+        late.severe();
+        late.repaired('c', &[]);
+        assert_eq!(late.next(), Ok(Next::Check { round: 3 }));
+        let why = late.history(|history| history.opened(3)).expect("a cause");
+        assert_eq!(
+            why.to_string(),
+            "the severe R2-B001 was found late and repaired"
+        );
+        // A severe one that was done, and something ordinary beside it.
+        let mut done = repaired(true, true, 1);
+        done.repaired('c', &[]);
+        assert_eq!(done.next(), Ok(agreed(2)));
+        // A merge of the target that changes nothing of the change.
+        let mut merged = repaired(false, true, 0);
+        merged.push(repairs(2, 'c', &[due(Cause::Conflict(commit('e')))]), true);
+        assert_eq!(merged.next(), Ok(agreed(2)));
+    }
+
+    /// However many ordinary defects each check finds or finds again, they start no third
+    /// round and hold nothing. A third round, once there, is the last whatever it finds.
+    #[test]
+    fn ordinary_defects_never_keep_a_review_going() {
+        let mut child = Child::searched('a', 2);
+        child.sorted(&[KEEP, KEEP]);
+        child.settled(true, false);
+        child.repaired('b', &[]);
+        child.checked(false, 3);
+        child.sorted(&[KEEP, KEEP, KEEP]);
+        child.settled(true, false);
+        child.repaired('c', &[]);
+        assert_eq!(child.next(), Ok(agreed(2)));
+        child.history(Agreed::of).expect("it lands");
+        // A red job has the last round made, which finds as many again.
+        child.repaired('d', &[due(job("CI/test"))]);
+        child.checked(false, 3);
+        child.sorted(&[KEEP, KEEP, KEEP]);
+        child.settled(true, false);
+        child.severe();
+        let Ok(Next::Repair { round: 3, due }) = child.next() else {
+            panic!("{:?}", child.next());
+        };
+        assert!(due.len() > 3);
+        child.repaired('e', &[]);
+        assert_eq!(child.next(), Ok(agreed(3)));
+        child.history(Agreed::of).expect("it lands");
+        assert_eq!(child.left().expect("left").repairs.len(), due.len() + 5);
+    }
+
+    /// A severe repair that the check calls incomplete holds the landing until it is made,
+    /// or until the checker takes that back for what the owner shows it.
+    #[test]
+    fn a_disputed_check_is_looked_at_once() {
+        let mut child = Child::searched('a', 1);
+        child.sorted(&[KEEP]);
+        child.settled(true, false);
+        child.severe();
+        child.repaired('b', &[]);
+        child.checked(false, 0);
+        assert!(matches!(child.next(), Ok(Next::Repair { round: 2, .. })));
+        child.left().expect_err("it can't land");
+        let first = child.last().checked.clone().expect("a check");
+        let id = ItemId::new("R1-B001").expect("item");
+        let dispute = Dispute {
+            place: place(2),
+            checked: name(&first),
+            items: vec![Contested {
+                item: id,
+                fact: "src/a.rs:9 refuses it".to_owned(),
+            }],
+        };
+        child.last().dispute = Some(dispute.clone());
+        assert_eq!(child.next(), Ok(Next::Check { round: 2 }));
+        for done in [false, true] {
+            let mut second = first.clone();
+            second.verdicts[0].done = done;
+            second.verdicts[0].why = "line 9 doesn't see it".to_owned();
+            let after = first.after(&dispute, &second).expect("a check");
+            child.last().rechecked = Some(after);
+            let next = child.next();
+            if done {
+                assert_eq!(next, Ok(agreed(2)));
+                assert!(child.left().expect("left").is_empty());
+            } else {
+                assert!(
+                    matches!(next, Ok(Next::Repair { round: 2, .. })),
+                    "{next:?}"
+                );
+            }
+        }
+        child.last().dispute = None;
+        child.next().expect_err("nobody disputed it");
     }
 
     /// Acceptance 2 and 6: what opens a round, and what doesn't count as one.
@@ -505,7 +677,9 @@ pub mod review_engine_rounds_tests {
             let checked = last.checked.as_mut().expect("check");
             checked.call.reviewer = party("child-generic-substitute");
             checked.call.stands_for = stands_for;
-            last.claims = Some(checked.inventory(&before[..1]).expect("claims"));
+            let mut claims = checked.inventory(&before[..1]).expect("claims");
+            claims.answered.extend(before[1].answered.last().cloned());
+            last.claims = Some(claims);
             child.next()
         };
         by(None).expect_err("nobody is out");
@@ -518,6 +692,7 @@ pub mod review_engine_rounds_tests {
         let mut child = Child::searched('a', 1);
         child.sorted(&[KEEP]);
         child.settled(true, false);
+        child.severe();
         child.repaired('b', &[]);
         let mut discarded = child.clone();
         for done in [true, false] {
@@ -641,6 +816,7 @@ pub mod review_engine_rounds_tests {
         let mut good = Child::searched('a', 1);
         good.sorted(&[KEEP]);
         good.settled(true, false);
+        good.severe();
         good.repaired('b', &[]);
         good.checked(false, 0);
         good.repaired('c', &[]);
@@ -690,6 +866,12 @@ pub mod review_engine_rounds_tests {
         claims.answered[0].assignment = Assignment::new("part-1-of-2").expect("assignment");
         let fault = divided.next().expect_err("one part alone is no review");
         assert!(fault.contains("part 2"), "{fault}");
+        let claims = divided.last().claims.as_mut().expect("claims");
+        let mut second = claims.answered[0].clone();
+        second.assignment = Assignment::new("part-2-of-2").expect("assignment");
+        claims.answered.push(second);
+        let fault = divided.next().expect_err("nobody was told of the parts");
+        assert!(fault.contains("missed"), "{fault}");
     }
 
     /// Behavior 5: the file says all of it, and nothing changed is taken.
@@ -698,6 +880,7 @@ pub mod review_engine_rounds_tests {
         let mut child = Child::searched('a', 1);
         child.sorted(&[KEEP]);
         child.settled(true, true);
+        child.severe();
         child.repaired('b', &[]);
         child.checked(false, 0);
         child.repaired('c', &[]);
@@ -861,6 +1044,42 @@ pub mod review_engine_rounds_tests {
         let asked = [due(job("x"))];
         let faults = answered((&place(1), &at('a')), &asked, &text, &|_| true);
         assert!(faults.expect_err("a key").concat().contains("line 1"));
+    }
+
+    /// A name that looks like a key stays in the record, which is the review's own only
+    /// with it. The comment shows it in no text that the forge's adapter would change.
+    #[test]
+    fn a_remainder_keeps_the_names_of_its_review() {
+        let mut left = Child::searched('a', 0).left().expect("left");
+        let pr = "acme/flask-admin-dashboard-service#3";
+        left.place = Place {
+            subject: "acme/flask-admin-dashboard-service#1".to_owned(),
+            unit: Unit::Child {
+                step: "risk-assessment-platform-api".to_owned(),
+            },
+            round: 1,
+        };
+        pr.clone_into(&mut left.revisions[0].of);
+        left.gaps = vec![gap("flask-admin-dashboard-service", "it ended")];
+        let text = whole(&left);
+        let shown = crate::redact_issue_text_outbound(&text).expect("redacted");
+        assert_eq!(shown, text);
+        let name = file_name(1, 1);
+        assert_eq!(
+            read_parts(&[(name.clone(), Some(text.clone()))], &left.place),
+            Ok(left)
+        );
+        let step = ("risk-assessment-platform-api", &[pr.to_owned()][..]);
+        assert!(is_of(step, (&name, 1), &text, &|_| None));
+
+        // In parts too.
+        let mut left = Child::searched('a', 0).left().expect("left");
+        left.place.subject = "acme/flask-admin-dashboard-service#1".to_owned();
+        left.gaps = vec![gap("long", &"l\u{f6}ng ".repeat(20_000))];
+        let texts = remainder(&left).expect("a file").into_iter().map(Some);
+        let parts: Vec<_> = (1..).map(|part| file_name(1, part)).zip(texts).collect();
+        assert!(parts.len() > 1);
+        assert_eq!(read_parts(&parts, &left.place), Ok(left));
     }
 
     /// A secret is in neither the text nor the record of the file.

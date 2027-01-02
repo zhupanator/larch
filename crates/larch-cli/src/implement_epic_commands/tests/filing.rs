@@ -149,9 +149,20 @@ pub mod filing_tests {
         settlement: Option<&Settlement>,
         looked: &[Looked],
     ) -> Result<Vec<String>, String> {
+        send_read(epic, (inventory, Some(Vec::new())), settlement, looked)
+    }
+
+    /// [`send`] of a review whose reviewers `read` more than is for everyone.
+    fn send_read(
+        epic: &Epic,
+        (inventory, read): (&Inventory, Option<Vec<String>>),
+        settlement: Option<&Settlement>,
+        looked: &[Looked],
+    ) -> Result<Vec<String>, String> {
         let settled = settlement.map(|it| (it, &[][..]));
         let (forge, run) = (epic.world.dyn_forge(), &epic.world.run);
-        let due = Due::of(inventory, settled)?;
+        let mut due = Due::of(inventory, settled)?;
+        due.read = read;
         block_on(file_judged(forge, run, &due, looked)).map(|it| it.lines)
     }
 
@@ -489,6 +500,28 @@ pub mod filing_tests {
         }
     }
 
+    /// An issue that somebody took away is told, and made no second time. The other older
+    /// defects of its project are filed all the same.
+    #[test]
+    fn an_issue_that_is_gone_stops_no_other() {
+        for kind in KINDS {
+            let epic = in_one_project(kind);
+            let claims = [("src/a.rs:2", "an old stop", FILE)];
+            let first = child(&epic, "s1", &claims);
+            let gone = filed(&send(&epic, &first, None, &[]).expect("filed")[0]);
+            epic.world.forge.state().issues.remove(&gone);
+            let step = Unit::Child {
+                step: "s2".to_owned(),
+            };
+            let app = [format!("{}#9", epic.names().app)];
+            let claims = [("src/b.rs:4", "an old wait", FILE)];
+            let second = round(&epic.world.run.epic(), step, &app, &claims);
+            filed(&send(&epic, &second, None, &[]).expect("filed")[0]);
+            let told = send(&epic, &first, None, &[]);
+            assert_eq!(told, Ok(vec![format!("gone 1 B001 {gone}")]));
+        }
+    }
+
     /// Contract 26 of #10465: in an epic over several projects an issue has the
     /// session agent's words alone, and these stay in its project.
     #[test]
@@ -556,6 +589,59 @@ pub mod filing_tests {
             words.same = Some(like.clone());
             let told = send(&epic, &child(&epic, "s1", &three), None, &[words]);
             assert_eq!(told, Ok(vec![format!("same 1 B003 {like}")]));
+        }
+    }
+
+    /// Where not everyone in the project can read all that the reviewers read, or nobody
+    /// knows what that was, the issue has other words than theirs.
+    #[test]
+    fn what_reviewers_read_and_others_cannot_is_not_told() {
+        for kind in KINDS {
+            let epic = in_one_project(kind);
+            let n = epic.names();
+            let forge = &epic.world.forge;
+            forge.add_project(n.lib);
+            let [open, own, other] =
+                [(n.app, 70), (n.app, 71), (n.lib, 72)].map(|(of, it)| format!("{of}#{it}"));
+            forge.add_issue(&open, "Open", "");
+            forge.add_issue(&own, "For members", "");
+            let members = kind == ForgeKind::GitLab;
+            let mut state = forge.state();
+            state.issues.get_mut(&own).expect("issue").members_only = members;
+            let settings = state.settings.get_mut(n.lib).expect("project");
+            (settings.public_files, settings.public_items) = (false, false);
+            drop(state);
+            let secret = "the billing reader waits";
+            // Of a group's epic nobody can tell.
+            let group = if members { "acme&7" } else { open.as_str() }.to_owned();
+            let all = [
+                (Some(vec![group]), members),
+                (Some(vec![open]), false),
+                (Some(vec![own]), members),
+                (Some(vec![other]), true),
+                (None, true),
+            ];
+            for (number, (read, asks)) in (1..).zip(all) {
+                let at = format!("src/{number}.rs:2");
+                let claims = [(at.as_str(), secret, FILE)];
+                let unit = Unit::Closing {
+                    check: number.to_string(),
+                };
+                let tree = format!("{}@main", n.app.replace('/', "~"));
+                let of = [tree.clone()];
+                let one = round(&epic.world.run.epic(), unit, &of, &claims);
+                let go = |looked: &[Looked]| send_read(&epic, (&one, read.clone()), None, looked);
+                let first = go(&[]).expect("told");
+                let asked = first.iter().any(|it| it.starts_with("word 1 B001: "));
+                assert_eq!(asked, asks, "{number}: {first:?}");
+                if asks {
+                    let mut words = worded("B001", "a wait", &format!("{tree}/{at}"));
+                    words.at = forge.state().issues.keys().cloned().collect();
+                    let issue = filed(&go(&[words]).expect("filed")[0]);
+                    let body = forge.state().issues[&issue].body.clone();
+                    assert!(!body.contains(secret), "{body}");
+                }
+            }
         }
     }
 

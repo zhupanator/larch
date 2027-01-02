@@ -6,6 +6,7 @@
 
 use super::{
     left::{Carried, LastRepair, Left},
+    posted::{NAMES, spelled},
     record::{Fault, read, write},
     repairs::inset,
     settled::Settled,
@@ -39,14 +40,14 @@ pub fn file_name(round: u32, part: usize) -> String {
 }
 
 /// The file that holds `left`, cut into as many parts as its comments need.
+///
 /// Whatever is secret is taken out of record and text alike, so it is posted as
-/// it stands.
+/// it stands. In the record a name stays what it is, however much it looks like a key.
 ///
 /// # Errors
 /// A record that isn't one of a child, one that can't be written, and a text
 /// whose secrets can't be taken out.
 pub fn remainder(left: &Left) -> Result<Vec<String>, String> {
-    let public = |text: &str| redact_issue_text_outbound(text).map_err(|error| error.to_string());
     let mut value = serde_json::to_value(left).map_err(|error| error.to_string())?;
     each_text(&mut value, &|text| {
         let public = public(&before_a_line(text))?;
@@ -58,7 +59,7 @@ pub fn remainder(left: &Left) -> Result<Vec<String>, String> {
         })
     })?;
     let left: Left = serde_json::from_value(value).map_err(|error| error.to_string())?;
-    let kept = public(&write(&left)?)?;
+    let kept = public(&spelled(&write(&left)?)?)?;
     let left = read::<Left>("the record without its secrets", Some(&kept), &left.place)
         .map_err(|fault| fault.to_string())?
         .ok_or("the record is empty")?;
@@ -76,7 +77,11 @@ pub fn remainder(left: &Left) -> Result<Vec<String>, String> {
     Ok(texts)
 }
 
-/// Change every text in `value`, whose names are the form's own.
+fn public(text: &str) -> Result<String, String> {
+    redact_issue_text_outbound(text).map_err(|error| error.to_string())
+}
+
+/// Change every text in `value` but those that name something: see [`NAMES`].
 fn each_text(
     value: &mut Value,
     change: &dyn Fn(&str) -> Result<String, String>,
@@ -85,7 +90,9 @@ fn each_text(
         Value::String(text) => *text = change(text)?,
         Value::Array(all) => all.iter_mut().try_for_each(|it| each_text(it, change))?,
         Value::Object(all) => {
-            all.values_mut().try_for_each(|it| each_text(it, change))?;
+            (all.iter_mut())
+                .filter(|(name, it)| !(it.is_string() && NAMES.contains(&name.as_str())))
+                .try_for_each(|(_, it)| each_text(it, change))?;
         }
         _ => {}
     }
@@ -136,7 +143,7 @@ fn cut(whole: &str, place: &Place) -> Result<Vec<String>, String> {
         rest = &rest[chunk.len()..];
     }
     let (of, digest) = (chunks.len(), Digest::of(whole));
-    let title = title(place)?;
+    let title = public(&title(place)?)?;
     let parts = (1..).zip(chunks).map(|(part, chunk): (usize, _)| {
         format!("{title}, part {part} of {of}\n\nwhole: {digest}\n\n{chunk}\n")
     });
@@ -319,7 +326,7 @@ fn render(left: &Left) -> Result<String, String> {
     }
     if left.is_empty() {
         text.push_str(
-            "\nnone: every repair was checked, and no disagreement and no gap is left.\n",
+            "\nnone: every repair was checked, no claim was left without one, and no disagreement and no gap is left.\n",
         );
     }
     for repair in &left.repairs {
@@ -343,8 +350,10 @@ fn render(left: &Left) -> Result<String, String> {
             inset(&gap.why)
         );
     }
+    // The names are in it too.
+    let mut text = public(&text)?;
     text.push_str(RECORD);
-    text.push_str(&write(left)?);
+    text.push_str(&spelled(&write(left)?)?);
     Ok(text)
 }
 
@@ -374,7 +383,16 @@ fn unchecked(text: &mut String, repair: &LastRepair) {
 }
 
 fn apart(text: &mut String, carried: &Carried) {
-    let _ = writeln!(text, "\n## Disagreement: {}\n", carried.item);
+    let _ = writeln!(
+        text,
+        "\n## {}: {}\n",
+        if carried.is_split() {
+            "Disagreement"
+        } else {
+            "Left"
+        },
+        carried.item
+    );
     for about in &carried.about {
         let _ = writeln!(text, "- {}", inset(about));
     }

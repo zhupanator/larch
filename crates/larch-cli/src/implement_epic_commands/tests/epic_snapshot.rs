@@ -16,6 +16,7 @@ pub(super) mod epic_snapshot_tests {
     };
     use crate::review_engine_commands::{
         grand::judged_map,
+        grand_tests::review_engine_grand_tests::leave,
         keeping::{Keeper, REVIEWS},
     };
     use larch_core::{
@@ -863,6 +864,16 @@ pub(super) mod epic_snapshot_tests {
         fs::write(&map, sound).expect("map");
     }
 
+    /// What a child's review left without a repair stays known in the next cycle.
+    fn leaves_something(review: &Review, first: &mut Snapshot) {
+        first.gathered.leaves = vec![leave("s1.leave.R1-B002", "An empty name passes")];
+        let text = record::write(first).expect("a record");
+        let dir = review.dir(1);
+        fs::write(dir.join("snapshot.json"), &text).expect("the snapshot");
+        fs::write(dir.join("snapshot.id"), Digest::of(&text).as_str()).expect("its id");
+        fs::remove_file(dir.join("to-judge.json")).expect("the questions");
+    }
+
     /// Acceptance 3, as #10655 changed it: the second cycle searches the whole epic again,
     /// each landing and interface of it, and asks every criterion of the epic's end. What
     /// the first one settled already is not asked again.
@@ -893,7 +904,8 @@ pub(super) mod epic_snapshot_tests {
         review.issue(&format!("{app}#3"), |it| {
             it.body = format!("{}\nAs in {apart}#9.\n", it.body);
         });
-        let first = review.snapshot(1);
+        let mut first = review.snapshot(1);
+        leaves_something(&review, &mut first);
         review.everyone_reads(&apart, true);
         review.judge(1, Answer::Found(both));
 
@@ -911,6 +923,7 @@ pub(super) mod epic_snapshot_tests {
                     item: ItemId::new(item).expect("an item"),
                     severity: Severity::Blocking,
                     why: "nobody repaired it".to_owned(),
+                    changed: Vec::new(),
                 })
                 .to_vec(),
             gaps: Vec::new(),
@@ -926,6 +939,7 @@ pub(super) mod epic_snapshot_tests {
         let carried: Vec<String> = carried.collect();
         assert_eq!(carried, ["s3-15.no-remainder", "cycle-1.open.1a-1"]);
         assert_eq!(second.gathered.carried[0].what.facts(), [wrong]);
+        assert_eq!(second.gathered.leaves, first.gathered.leaves);
         let prs = |it: &Snapshot| -> BTreeSet<String> {
             let changes = it.gathered.changes.iter();
             changes.map(|it| it.pr.clone()).collect()
@@ -958,11 +972,9 @@ pub(super) mod epic_snapshot_tests {
         let head = |it: &Snapshot| it.revision(app, "main").expect("main").clone();
         assert_eq!(head(&second).start, head(&first).start);
         // What an unchanged child names is read again, and no map accounts for it twice.
-        let sources = |it: &Snapshot| -> BTreeSet<String> {
-            let sources = it.gathered.sources.iter();
-            sources.map(|it| it.reference.clone()).collect()
-        };
-        let mut read = sources(&first);
+        let source = |it: &Source| it.reference.clone();
+        let sources = |it: &Snapshot| it.gathered.sources.iter().map(source).collect();
+        let mut read: BTreeSet<String> = sources(&first);
         assert!(read.insert(format!("{apart}#9")));
         assert_eq!(sources(&second), read);
         let other = format!("{app}#9:title");
@@ -1001,6 +1013,7 @@ pub(super) mod epic_snapshot_tests {
                 body: body.to_owned(),
                 created_at: time.to_owned(),
                 system: false,
+                internal: false,
             };
             let review = Review::landed(kind);
             let forge = &review.epic.looped.world.forge;
@@ -1028,6 +1041,10 @@ pub(super) mod epic_snapshot_tests {
                             "2026-01-03",
                         ),
                         outside.clone(),
+                        Comment {
+                            internal: true,
+                            ..says("It is wrong.", "2026-01-03")
+                        },
                     ];
                 });
             }
@@ -1044,6 +1061,11 @@ pub(super) mod epic_snapshot_tests {
             failing(false);
             let lines = review.freeze(1, "");
             let told = lines.iter().filter(|it| it.starts_with("outside ")).count();
+            assert_eq!(told, 2, "{lines:?}");
+            let told = lines
+                .iter()
+                .filter(|it| it.starts_with("internal "))
+                .count();
             assert_eq!(told, 2, "{lines:?}");
             let snapshot = review.snapshot(1);
             assert_eq!(snapshot.criteria, bare.criteria);

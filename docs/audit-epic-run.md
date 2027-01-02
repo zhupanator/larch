@@ -366,6 +366,7 @@ larch audit-epic-run rounds --run <dir> --step <step>
 `rounds` copies one step's round files from its PRs into `rounds/<step>/` of the run directory, after `read`. It never overwrites a file, even one that another call writes at the same time: that comment is ignored. It prints `round round:<step>:<file> <path>` for each file and `ignored <why>` for each of the step's marked comments it skipped: one by an account that doesn't count, one it can't read, one that another comment of the same name replaced, and one whose file is there already.
 
 - **A protocol-2 step**: every PR of the step, and only comments by an account in `accounts.tsv`. Which comment of a file counts follows `/implement-epic`'s own rule: the first of its name for findings, answers, triage and sessions, the latest for a discussion thread. The audit so cites no file that `/implement-epic`'s own review gate would ignore.
+- **A protocol-3 step**: as for protocol 2, and each record in the comments `bundle-<digest>.md` is a file of its own. The record `review-1/sorted.json` is `review-1-sorted.md`, in its newest text.
 - **A protocol-1 step**: the step's first PR, and the latest comment of each name by an account with write access to the PR's repository, checked as `read` checks it.
 
 A step is protocol 2's when a protocol-2 session logged it, else protocol 1's when a version-58 session did, else what the `state` block says.

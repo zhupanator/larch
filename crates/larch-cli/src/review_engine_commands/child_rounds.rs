@@ -11,24 +11,27 @@ use super::{
     settling::{CLAIMS, CONTESTED, SETTLED_ANEW, SETTLEMENT, SORTED},
 };
 use crate::{
-    implement_epic_commands::{evidence_gate::hold_to_failure, review_cli::ReviewClone},
+    implement_epic_commands::{
+        evidence_gate::{hold_to_answers, hold_to_failure},
+        review_cli::ReviewClone,
+    },
     run_and_debug_commands::review::held_in_turn,
 };
 use larch_core::{
     GitPath, ObjectId, RepositoryRead as _, Revision as GitRevision,
     review_engine::{
-        checked::Checked,
+        checked::{Checked, Dispute},
         claims::Inventory,
         evidence::unit_name,
         gate::Agreed,
         left::{Change, Gaps, Touched},
         material::Origin,
-        posted::{Posted, bundle_comments},
-        record::{read_at, write},
+        posted::{Posted, bundle_comments, public},
+        record::{RecordRef, read_at, write},
         remainder::file_name,
         repairs::{Push, Repairs},
-        rounds::{History, ROUNDS, Round},
-        settled::{Item, Settled},
+        rounds::{History, LAST_SEARCH, Round},
+        settled::{Contested, Item, Settled},
         subject::{Commit, Digest, Place, Revision, Severity},
     },
 };
@@ -41,6 +44,9 @@ use std::{
 };
 
 const CHECKED: &str = "checked.json";
+/// What the owner disputes of it, and the check as it stands after that.
+pub(super) const DISPUTE: &str = "dispute.json";
+pub(super) const RECHECKED: &str = "checked-2.json";
 pub(super) const GAPS: &str = "gaps.json";
 
 /// The records of a child's review.
@@ -109,14 +115,13 @@ impl Child {
 
     fn round(dir: &Path, place: &Place, before: &[Inventory]) -> Result<Round, String> {
         let checked = kept::<Checked>(dir, CHECKED, place)?;
-        // Without a claim there is nothing to settle, and no file of it.
+        // Without a claim of a check alone there is nothing to settle, and no file of it.
+        let alone = checked.as_ref().filter(|_| place.round > LAST_SEARCH);
         let claims = match load::<Inventory>(dir, SORTED, place)? {
             Some(sorted) => Some(sorted),
             None => match load::<Inventory>(dir, CLAIMS, place)? {
                 Some(claims) => Some(claims),
-                None => (checked.as_ref())
-                    .map(|it| it.inventory(before))
-                    .transpose()?,
+                None => alone.map(|it| it.inventory(before)).transpose()?,
             },
         };
         let mut pushes = numbered(dir, "repairs-", ".json")?;
@@ -133,6 +138,8 @@ impl Child {
                 .push(one.ok_or_else(|| format!("{}: it isn't there", dir.join(name).display()))?);
         }
         Ok(Round {
+            dispute: load(dir, DISPUTE, place)?,
+            rechecked: kept(dir, RECHECKED, place)?,
             checked,
             claims,
             settlement: match load(dir, SETTLED_ANEW, place)? {
@@ -213,19 +220,52 @@ impl Child {
     }
 }
 
-/// Keep the check that opens its round.
+/// Keep the check that opens its round, or the one after what its owner disputed.
 ///
 /// # Errors
 /// Another one is there, or it can't be written.
 pub fn keep_checked(dir: &Path, checked: &Checked) -> Result<(), String> {
+    let name = if checked.dispute.is_some() {
+        RECHECKED
+    } else {
+        CHECKED
+    };
     let place = &checked.call.place;
     let dir = begin(&folder(dir, place.round))?;
     let _held = held_in_turn(&dir)?;
-    match kept::<Checked>(&dir, CHECKED, place)? {
-        None => save(&dir, CHECKED, checked),
+    match kept::<Checked>(&dir, name, place)? {
+        None => save(&dir, name, checked),
         Some(before) if before == *checked => Ok(()),
         Some(_) => Err(format!("{place} was checked with another result")),
     }
+}
+
+/// Keep what the owner disputes of a round's check, once.
+///
+/// # Errors
+/// Something else was disputed, the check has no such open repair, or it can't be written.
+pub fn keep_dispute(dir: &Path, place: &Place, items: Vec<Contested>) -> Result<(), String> {
+    let dir = begin(&folder(dir, place.round))?;
+    let _held = held_in_turn(&dir)?;
+    if let Some(before) = load::<Dispute>(&dir, DISPUTE, place)? {
+        return if before.items == items {
+            Ok(())
+        } else {
+            Err("this round's check was disputed already, and its owner does it once".to_owned())
+        };
+    }
+    let checked = kept::<Checked>(&dir, CHECKED, place)?;
+    let checked = checked.ok_or_else(|| format!("{place} has no check"))?;
+    let dispute = Dispute {
+        place: place.clone(),
+        checked: RecordRef::of(&checked, &write(&checked)?),
+        items,
+    };
+    save(
+        &dir,
+        DISPUTE,
+        &public(&dispute).map_err(|fault| fault.to_string())?,
+    )
 }
 
 /// Keep the undecided claims of a round.
@@ -295,18 +335,21 @@ pub async fn keep_repairs(
             changes.extend(touched(clone, old, now).await?);
         }
     }
-    let push = Push {
+    let mut push = Push {
         repairs: repairs.clone(),
         changes,
+        seen: Vec::new(),
     };
     last.repairs.push(push.clone());
     let number = last.repairs.len();
     child.history(|history| history.next(&[]))?;
-    if place.round == ROUNDS && push.needs_check() {
+    let is_read = child.history(|it| it.opened(place.round + 1)).is_some();
+    if !is_read && push.needs_check() {
         // Nobody checks it, so what it repairs has to be on record.
         let agreed = child.history(Agreed::of)?;
         let causes = agreed.outside.last().map_or(&[][..], Vec::as_slice);
-        hold_to_failure(dir, clone.dir(), causes, (&before, &repairs.revisions))?;
+        push.seen = hold_to_failure(dir, clone.dir(), causes, (&before, &repairs.revisions))?;
+        hold_to_answers(clone.dir(), &push)?;
     }
     let file = Posted::at("answer", write(&push)?);
     bundle_comments(&place.unit, &[file]).map_err(|why| {

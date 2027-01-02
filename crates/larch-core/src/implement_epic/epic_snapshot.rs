@@ -894,6 +894,19 @@ pub enum Handed {
 }
 
 impl Handed {
+    /// The files that its repair changed, as far as it knows them.
+    #[must_use]
+    pub fn changed(&self) -> Vec<String> {
+        match self {
+            Self::Repair(repair) => {
+                let paths = repair.changes.iter().flat_map(|it| &it.paths);
+                paths.map(ToString::to_string).collect()
+            }
+            Self::Open(open) => open.changed.clone(),
+            _ => Vec::new(),
+        }
+    }
+
     /// What it says of the code, and the evidence, for a judge who may know no
     /// earlier judgment: without a grade, an outcome, a side or a reviewer.
     #[must_use]
@@ -902,10 +915,12 @@ impl Handed {
             Self::Named(name) => vec![name.clone()],
             Self::Repair(repair) => {
                 let due = &repair.due;
-                let mut facts = vec![
+                let mut facts: Vec<String> = repair.commits().collect();
+                facts.extend([
+                    format!("fixed in {}", repair.fix.commit),
                     format!("failure: {}", due.failure),
                     format!("required: {}", due.required),
-                ];
+                ]);
                 facts.extend(due.cases.iter().map(|case| format!("case: {case}")));
                 facts.push(format!("changed since: {}", repair.fix.change));
                 facts.extend(due.evidence.iter().map(shown));
@@ -975,6 +990,12 @@ static OWN_WORDS: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 impl Carried {
+    /// Whether the review left it without a repair, so that nobody has to look again.
+    #[must_use]
+    pub fn is_leave(&self) -> bool {
+        matches!(&self.what, Handed::Disagreement(it) if it.outcome == Settled::Left)
+    }
+
     /// Whether it asks about what a pull request or a commit says of itself. Only the
     /// failure tells that, as the earlier review put it, and no code or test was shown
     /// for it or for its repair: code can handle such words too.
@@ -1192,16 +1213,16 @@ pub fn carried_from(left: &Left) -> Result<Vec<Carried>, String> {
         };
         add("repair", &name, Handed::Repair(Box::new(repair.clone())))?;
     }
-    // One that was left is settled, and what both said last stays in the record. One that
-    // is repaired, since a voice maintained that it is severe, is looked at again.
-    let repaired =
-        (left.disagreements.iter()).filter(|it| matches!(it.outcome, Settled::Repair { .. }));
-    for one in repaired {
-        add(
-            "disagreement",
-            one.item.as_str(),
-            Handed::Disagreement(one.clone()),
-        )?;
+    // One that is repaired, since a voice maintained that it is severe, is looked at again.
+    // One that a child's review left is settled, and is told apart ([`Carried::is_leave`]).
+    // What a cycle left is among the claims of its rounds.
+    for one in &left.disagreements {
+        let kind = match &one.outcome {
+            Settled::Repair { .. } => "disagreement",
+            Settled::Left if step.is_some() => "leave",
+            Settled::Left | Settled::File => continue,
+        };
+        add(kind, one.item.as_str(), Handed::Disagreement(one.clone()))?;
     }
     for one in &left.open {
         add("open", one.item.as_str(), Handed::Open(one.clone()))?;
@@ -1287,6 +1308,7 @@ pub fn shown_before(
                     item: finding.known_as().clone(),
                     severity: finding.severity,
                     why,
+                    changed: Vec::new(),
                 }),
                 demands: None,
             });
@@ -1311,15 +1333,19 @@ pub fn found_wrong(carried: &mut Vec<Carried>, harms: &[Harm], cycle: u8) -> Res
         } else {
             harm.defect.clone()
         };
+        let own = carried
+            .iter()
+            .position(|it| bare_name(&it.id) == bare_name(&harm.defect));
+        let own = own.or_else(|| carried.iter().position(is_it));
+        // A later finding in one of its files may be about it.
+        let changed = own.filter(|_| is_kept_private(&id));
         let what = Handed::Open(Open {
             item: harm.defect.clone(),
             severity: harm.severity,
             why: harm.why.clone(),
+            changed: changed.map_or_else(Vec::new, |at| carried[at].what.changed()),
         });
-        let own = carried
-            .iter()
-            .position(|it| bare_name(&it.id) == bare_name(&harm.defect));
-        if let Some(at) = own.or_else(|| carried.iter().position(is_it)) {
+        if let Some(at) = own {
             (carried[at].id, carried[at].what) = (id.clone(), what);
             carried.retain(|it| it.id == id || !is_it(it));
         } else {
@@ -1375,6 +1401,10 @@ pub struct Gathered {
     /// In landing order on each target.
     pub changes: Vec<Change>,
     pub carried: Vec<Carried>,
+    /// What the children's reviews left without a repair ([`Carried::is_leave`]), those
+    /// of the earlier cycles' children among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leaves: Vec<Carried>,
 }
 
 impl Gathered {
@@ -1404,6 +1434,7 @@ impl Gathered {
         put(&mut self.sources, other.sources, |it| it.reference.clone());
         put(&mut self.changes, other.changes, |it| it.pr.clone());
         put(&mut self.carried, other.carried, |it| it.id.clone());
+        put(&mut self.leaves, other.leaves, |it| it.id.clone());
     }
 
     /// Put the changes of `tree` into the order of `line`, its commits from the
@@ -1723,6 +1754,10 @@ impl Record for Snapshot {
         distinct("a child", self.children().map(|it| &it.name))?;
         distinct("a PR", gathered.changes.iter().map(|it| &it.pr))?;
         distinct("a carried item", gathered.carried.iter().map(|it| &it.id))?;
+        distinct("what was left", gathered.leaves.iter().map(|it| &it.id))?;
+        if let Some(one) = gathered.carried.iter().find(|it| it.is_leave()) {
+            return Err(format!("{} was left, and nobody has to look again", one.id));
+        }
         distinct(
             "a touched interface",
             self.touches.iter().map(|it| &it.name),

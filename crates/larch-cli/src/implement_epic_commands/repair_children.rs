@@ -229,6 +229,14 @@ pub(super) fn private_steps(run: &Run) -> Result<BTreeSet<String>, String> {
     Ok(all)
 }
 
+/// Whether `issue` has no step, or each is one that hasn't ended and names no finding: a
+/// session that saw the issue alone added it.
+fn without_findings(table: &StateTable, issue: &str) -> bool {
+    let steps = table.sharing(issue);
+    let mut all = steps.iter();
+    all.all(|it| !it.state.is_finished() && ever_repaired_by(it).is_empty())
+}
+
 /// Keep the private file `name` with its `text` for the owner of `step`, and for those of
 /// later runs: where it is, by a path that outlasts the run if there is one, and whether
 /// this run's owner had none.
@@ -1394,7 +1402,7 @@ impl<'a> Work<'a> {
         for project in projects {
             for issue in self.made(&project).await? {
                 let findings = marked(&self.now(&issue.body), &epic, &project);
-                if table.sharing(&issue.reference).is_empty()
+                if without_findings(&table, &issue.reference)
                     && findings.iter().any(|it| unheld.contains(it))
                     && let Usable::Yes(read) = self.usable(&project, &issue.reference).await?
                 {
@@ -1465,7 +1473,7 @@ impl<'a> Work<'a> {
         for one in begun {
             let Some(made) = &one.issue else { continue };
             if one.findings.iter().any(|it| unheld.contains(it))
-                && table.sharing(made).is_empty()
+                && without_findings(table, made)
                 && !orphans.iter().any(|(it, _)| it.reference == *made)
                 && let Some(project) = project_of(made)
                 && let Usable::Yes(_) = self.usable(project, made).await?

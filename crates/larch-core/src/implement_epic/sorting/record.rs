@@ -10,7 +10,7 @@
 use super::super::panel_answer::key_mark;
 use super::{Claim, Inventory, Raised, Route, Subject, Verdict, read_answer};
 use crate::implement_epic::{
-    epic_snapshot::{Carried, Handed, is_kept_private},
+    epic_snapshot::{Carried, is_kept_private},
     grand_review::private_item,
     inputs::{self, Inputs, digest},
     panel_pins::Cli,
@@ -503,6 +503,51 @@ fn files(at: &str) -> impl Iterator<Item = String> {
     })
 }
 
+/// Whether the places `one` and `other` of two claims name the same file.
+///
+/// A path can have any character, also those that mark a word. Without them, and cut at its
+/// spaces, it has the same parts in both.
+#[must_use]
+pub fn is_in_one_file(one: &str, other: &str) -> bool {
+    let others = paths(other);
+    paths(one).iter().any(|(project, path)| {
+        let is_it = |(of, it): &(Option<String>, String)| {
+            it == path && (project.is_none() || of.is_none() || project == of)
+        };
+        others.iter().any(is_it)
+    })
+}
+
+/// The paths that the place `at` names, each with its project where that is told. One at
+/// the root can have a name like any word: alone it is a place.
+fn paths(at: &str) -> Vec<(Option<String>, String)> {
+    // A link names a path twice.
+    let at = at.replace("](", " ");
+    let at = at.replace(|it: char| "`*_\"'<>()[]".contains(it), "");
+    let mut all = Vec::new();
+    for part in at.split([',', ';']).map(str::trim) {
+        let is_alone = !part.contains(char::is_whitespace);
+        for word in part.split_whitespace() {
+            let project = project_in(word);
+            let inside = project.as_ref().and_then(|_| word.split_once('/'));
+            let path = inside.map_or(word, |(_, path)| path);
+            let line = [":", "#L"].into_iter().filter_map(|mark| {
+                let is_line = |(at, _): &(usize, _)| {
+                    path[at + mark.len()..].starts_with(|it: char| it.is_ascii_digit())
+                };
+                path.match_indices(mark).find(is_line).map(|it| it.0)
+            });
+            let line = line.min();
+            let path = path[..line.unwrap_or(path.len())].trim_start_matches("./");
+            let path = path.trim_end_matches([':', '.']);
+            if !path.is_empty() && (is_alone || line.is_some() || path.contains(['/', '.'])) {
+                all.push((project, path.to_owned()));
+            }
+        }
+    }
+    all
+}
+
 /// Whether a finding `at` a place, of which `said` tells, is on `item`, as far as its
 /// words show: it names it, or lies in a file that the item names.
 #[must_use]
@@ -514,13 +559,7 @@ pub fn is_on(item: &Carried, at: &str, said: &[&str]) -> bool {
         .map(|it| it.0)
         .collect();
     // A path can have any character, so it is looked for whole.
-    let is_changed = match &item.what {
-        Handed::Repair(repair) => {
-            let mut paths = repair.changes.iter().flat_map(|it| &it.paths);
-            paths.any(|it| at.contains(it.as_str()))
-        }
-        _ => false,
-    };
+    let is_changed = (item.what.changed().iter()).any(|it| at.contains(it.as_str()));
     // A file at the root can have a name like any word: alone it is a place.
     let mut alone = at.split([',', ';']).map(str::trim);
     is_changed
@@ -673,11 +712,12 @@ fn fitted(mut texts: Vec<String>, mut lines: Vec<String>) -> Result<(Vec<String>
     Ok((texts, lines.join("\n")))
 }
 
-/// Whether anything that `inventory` has on one of the `claims` is about security, or may
-/// be, or came of something that is kept on this machine: their finders' words, and all
-/// that the voices said of them, also before they changed their side, and why they took
-/// them for one defect. Then nothing of them goes to a forge.
-pub(crate) fn told_in_private<'a>(
+/// Whether nothing of `claims` may go to a forge, by what `inventory` has on any of them.
+///
+/// It is so when something is about security, or may be, or came of something that is kept
+/// on this machine: their finders' words, and all that the voices said of them, also before
+/// they changed their side, and why they took them for one defect.
+pub fn told_in_private<'a>(
     inventory: &claims::Inventory,
     claims: impl IntoIterator<Item = &'a ClaimId>,
 ) -> bool {
@@ -760,7 +800,7 @@ const ATTACKS: [&str; 24] = [
 ];
 
 /// The specialist whose every finding is about security.
-const SECURITY: &str = "epic-security";
+pub(in crate::implement_epic) const SECURITY: &str = "epic-security";
 
 /// The most characters of an issue's title, under the 255 both forges take.
 const TITLE_LIMIT: usize = 200;

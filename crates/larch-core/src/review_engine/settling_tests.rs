@@ -4,6 +4,7 @@ mod review_engine_settling_tests {
         call::{CallId, Duty},
         checked::ultra_serious,
         claims::{Group, Inventory, Outcome, Proposal, Sorting},
+        left::Carried,
         record::{RecordRef, write},
         settled::{Contest, Contested, Said, Settled, Settlement},
         settling::{
@@ -359,6 +360,25 @@ mod review_engine_settling_tests {
         assert_eq!(done(&left).items[0].outcome, Settled::Left);
     }
 
+    /// #10762: what goes on of a leave has the last answer of each voice, also of one that
+    /// fell silent after it.
+    #[test]
+    fn a_leave_keeps_the_word_of_a_voice_that_fell_silent() {
+        let course = course(&place(), &[[REPAIR, LEAVE], ["-", STILL_LEFT]]);
+        let settled = done(&course);
+        let [group] = &settled.groups[..] else {
+            panic!("{settled:?}");
+        };
+        assert_eq!(group.outcome.side, Side::Leave);
+        let last = group.outcome.last_words();
+        let last: Vec<_> = last.map(|it| (it.exchange, it.verdict.side)).collect();
+        assert_eq!(last, [(0, Side::Repair), (1, Side::Leave)]);
+        let item = ItemId::new("R1-B001").expect("an item");
+        let carried = Carried::left(item, group, &claims_at(&place(), 1));
+        assert!(!carried.is_split(), "one voice alone decided it");
+        assert!(carried.decided_by.starts_with("one voice alone"));
+    }
+
     /// The same: with one voice left to the end, what it wants repaired and what it calls
     /// severe is repaired, and the record says so. Without both there is no review.
     #[test]
@@ -580,6 +600,37 @@ mod review_engine_settling_tests {
         assert_eq!(groups(["2~1", ""]), ["B001", "B002", "B003", "B004"]);
         assert_eq!(groups(["2~1 3~2", "3~1 2~3"]), ["B001+B002+B003", "B004"]);
         assert_eq!(groups(["2~1 3~2", "3~1"]), ["B001+B003", "B002", "B004"]);
+    }
+
+    /// #10762: a repair of two claims for one defect has to hold for the example of each
+    /// finder, and not for what the voices say of them alone.
+    #[test]
+    fn a_joined_claim_keeps_every_finders_example() {
+        let inventory = collect(vec![
+            proposal("child-generic", 1, "src/a.rs:3", "Situation: a cut file"),
+            proposal(
+                "child-proposer",
+                1,
+                "src/a.rs:9",
+                "Situation: an empty file",
+            ),
+        ]);
+        let played = play(&inventory, None, Vec::new(), &|_, question| {
+            let all = question.items.iter();
+            let words = all.map(|(claim, _)| format!("{claim} | {REPAIR}\n"));
+            let same = "B002 | SAME | B001 | one cause\n".to_owned();
+            Some(words.chain([same]).collect())
+        });
+        let [item] = &done(&played).items[..] else {
+            panic!("they aren't one");
+        };
+        let Settled::Repair { condition, .. } = &item.outcome else {
+            panic!("it isn't repaired");
+        };
+        for one in ["a cut file", "an empty file"] {
+            let own = condition.cases.iter().filter(|it| it.contains(one));
+            assert_eq!(own.count(), 1, "{:?}", condition.cases);
+        }
     }
 
     /// The same: one voice alone joins nothing, so neither verdict falls on a claim that

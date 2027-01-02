@@ -9,9 +9,7 @@ use crate::checks_run_commands::records::{
 use clap::Args;
 use larch_core::{
     ObjectId, RepositoryRead as _, Revision,
-    checked_run::{
-        CheckCommand, CheckEnd, CheckRecord, CheckState, EXIT_UNPROVEN, Subject, Verdict,
-    },
+    checked_run::{CheckCommand, CheckEnd, CheckRecord, EXIT_UNPROVEN, Subject, Verdict},
     redact_secrets,
     review_engine::{
         checks::{
@@ -164,17 +162,21 @@ pub fn vouched_on(
             (Standing::Vouched(says), Ok(subject)) => {
                 let last = last_run(&demand.words, subject, &launches)
                     .ok_or_else(|| format!("{check}: its run is gone"))?;
-                let record = match &last.state {
-                    CheckState::Ended(record) => record.repeats.as_ref(),
-                    CheckState::Running(_) | CheckState::Unfinished(_) => None,
-                };
-                let record = record.unwrap_or(&last.directory).clone();
+                let name = last
+                    .run()
+                    .ok_or_else(|| format!("{check}: its run has no name"))?;
+                // Beside the last one, wherever the step's directory was before.
+                let directory = Path::new(&last.directory).with_file_name(name);
+                let own = launches
+                    .iter()
+                    .find(|it| Path::new(&it.directory) == directory);
+                let began = own.unwrap_or(last).state.start().started_at;
                 words.push(OwnersWord {
-                    output: output_end(Path::new(&record), OUTPUT_LINES)
-                        .map_err(|error| format!("{record}: {error}"))?,
+                    output: output_end(&directory, OUTPUT_LINES)
+                        .map_err(|error| format!("{}: {error}", directory.display()))?,
                     check,
                     says,
-                    record,
+                    record: format!("{} begun {began}", name.to_string_lossy()),
                 });
             }
             (Standing::Vouched(_), Err(why)) => missing.push(format!("{check}: {why}")),

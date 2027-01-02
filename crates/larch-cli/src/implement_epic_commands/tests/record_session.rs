@@ -720,6 +720,7 @@ mod record_session_tests {
                 body: format!("{}\n```text\nrow\n```\n", comment_marker("costs", KEY, 1)),
                 created_at: String::new(),
                 system: false,
+                internal: false,
             };
             world
                 .forge

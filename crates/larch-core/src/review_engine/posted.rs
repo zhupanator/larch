@@ -46,7 +46,7 @@ const WITHHELD: &str = "withheld:";
 /// The fields that name something of the caller's: a subject, a step, a check,
 /// a pull request, a project or an assignment, or an item by one of them. A name can look
 /// like a key, and a changed one names something else.
-const NAMES: [&str; 10] = [
+pub(super) const NAMES: [&str; 11] = [
     "subject",
     "step",
     "check",
@@ -57,6 +57,7 @@ const NAMES: [&str; 10] = [
     "project",
     "defect",
     "first",
+    "pr",
 ];
 
 /// `record` with every text in it in its public form. Names stay as they are.
@@ -351,7 +352,7 @@ fn short(text: &str) -> String {
 
 /// `text`, a record's, with each name in it that redacting would change spelled
 /// otherwise in JSON. It is read as before.
-fn spelled(text: &str) -> Result<String, String> {
+pub(super) fn spelled(text: &str) -> Result<String, String> {
     fn names<'a>(value: &'a Value, found: &mut BTreeSet<&'a str>) {
         match value {
             Value::Array(items) => items.iter().for_each(|item| names(item, found)),
@@ -699,6 +700,39 @@ fn private_in(value: &Value, claims: &mut BTreeSet<String>) {
         }
         _ => {}
     }
+}
+
+/// Whether the comment `body` holds several files of a review.
+#[must_use]
+pub fn is_bundle(body: &str) -> bool {
+    let marked = body.lines().next().map(str::trim_end);
+    let marked = marked.and_then(parse_marker);
+    marked.is_some_and(|(_, name)| name.starts_with(BUNDLE))
+}
+
+/// Every file of the child review of `step` that `comments` by one of `accounts` hold:
+/// its name as that of a round file, the comment, and the newest text of the name. Then
+/// why each other one doesn't count.
+#[must_use]
+pub fn round_files(
+    step: &str,
+    comments: &[IdComment],
+    accounts: &[&str],
+) -> (BTreeMap<String, (String, String)>, Vec<String>) {
+    let (mut files, mut skipped) = (BTreeMap::new(), Vec::new());
+    let own = |one: &Held<'_>| matches!(&one.unit, Unit::Child { step: own } if own == step);
+    for one in held(comments, accounts).into_iter().filter(own) {
+        match one.text {
+            Ok(text) => {
+                let name = one.name.strip_prefix(AT).unwrap_or(&one.name);
+                let bare = (name.strip_suffix(".json")).or_else(|| name.strip_suffix(".md"));
+                let name = bare.unwrap_or(name).replace(['/', ':'], "-") + ".md";
+                files.insert(name, (one.id.to_owned(), text));
+            }
+            Err(why) => skipped.push(format!("{} comment {}: {why}", one.name, one.id)),
+        }
+    }
+    (files, skipped)
 }
 
 /// The comments that hold `files` together: one, or several where they are longer than

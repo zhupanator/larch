@@ -32,7 +32,7 @@ LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob start --
 
 1. **Clone** with `clone --handle <handle>`, `--prs <PRs>` for branches that exist. Its `cloned` line has the path. Read the issue, and the repository's instructions for contributors.
 2. **Write** what the issue asks, and nothing beside it. Another bug that you meet is a `found:` line, unless its repair is under ten lines in files you change anyway. Name the branch `<issue number>-<short name>` unless the repository says otherwise, and never rewrite what is pushed. Put no secret into a commit, not even one for a test.
-3. **Check, push, and open the pull request as a draft.** Give the project in each forge call. The description says what changed and how it was checked, and has the lists below, which every review reads: bring them up to date with each repair. In the one that completes the issue it has the forge's closing words, in every other `part of #<issue number>`. No commit message has closing words.
+3. **Check, push, and open the pull request as a draft.** Give the project in each forge call. The description says what changed and how it was checked, and has the lists below, which every review reads: bring them up to date with each repair. A finding's repair in it alone stays word for word. In the one that completes the issue it has the forge's closing words, in every other `part of #<issue number>`. No commit message has closing words.
 4. **Start the review** when the push has returned, and end your turn: `review-first --run <run> --step {{step}} --prs <PRs> --clone <clone>`, one `--clone` for each pull request, the lowest of a stack first. Where the repository demands a check before a push, start it at the commit, beside that check. With no pull request yet, give `--pr-text <file> --target <branch>` in place of `--prs`, a pair for each clone without one, in the clones' order: the title in the file's first line, then the description, and the branch to merge into, as the pull request is to have them. Its findings come once it is open.
 
 ```markdown
@@ -72,8 +72,8 @@ Its `ARCHITECTURAL_INVARIANTS.md` and `ARCHITECTURAL_GUIDELINES.md`, if any, bin
 
 Reviewers that are independent of you search your change. Two engineers then settle each claim, and what has to be repaired comes to you as one list. The `review` lines of a request give its name, the `evidence` with the question and the form of the answer, and the command that `accepts` the answer. Answer from that file, with that command, unchanged.
 
-- **A settled item can be wrong.** You can contest it once, before you repair anything: when a fact that the discussion didn't have decides it: a contract, a test or the line that makes the case impossible. The engineers then test that fact once. Repair the rest in one push.
-- **For a repair** push first, then answer. It is refused while the red run before runs. Where the repository demands a check before a push, answer at the commit, beside that check, and push when it passed. The reviewer checks what you repaired and all you changed since.
+- **A settled item can be wrong.** You can contest it once, before you repair anything: when a fact that the discussion didn't have decides it: a contract, a test or the line that makes the case impossible. The engineers then test that fact once. A repair that the reviewer called incomplete you contest the same way, once: that reviewer alone looks at it. Repair the rest in one push.
+- **For a repair** push first, then answer. It is refused while the red run before runs. Where the repository demands a check before a push, answer at the commit, beside that check, and push when it passed. The reviewer checks the first push of repairs, and searches what you changed since. Later ones are checked only where something severe, a red CI run or a conflict was repaired, and nobody checks those of the last round. So test each as if nobody looked.
 - **`{{step_dir}}/private-<finding>.md`** is a finding whose issue calls it private. Repair it. In commits, the PR, issues and hand-backs say only that you repaired that finding, nothing of what it was, its cause or its tests.
 
 ## Checks
@@ -110,7 +110,7 @@ Read the repository's instructions once for the checks they ask for, and write t
 
 ## Repairs
 
-What the review settled, a red CI run and a conflict come as one list. Each entry has the failure, the result required, its cases and the proof. None of that is yours to change. A second repair costs a round, so make the first complete:
+What the review settled, a red CI run and a conflict come as one list. Each entry has the failure, the result required, its cases and the proof. None of that is yours to change. A second repair can cost a round, so make the first complete:
 
 1. **Reproduce the failure**, with the test that will show the repair, and keep that failing run.
 2. **Repair the cause**, not the example, and try to break your repair.

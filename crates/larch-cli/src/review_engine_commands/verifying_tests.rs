@@ -4,7 +4,7 @@ pub mod review_engine_verifying_tests {
         driving::Brought,
         grand::{Calls, Held, MAP, Stand},
         grand_tests::review_engine_grand_tests::{
-            Epic, Says, TREE, alone, brought, finds, nobody, runs_on, verdict,
+            Epic, Says, TREE, alone, brought, finds, leave, nobody, runs_on, verdict,
         },
         keeping_tests::review_engine_keeping_tests::ledger,
         records::{Read, Records},
@@ -78,6 +78,7 @@ pub mod review_engine_verifying_tests {
             .rsplit_once("<<<IMPLEMENT-EPIC-ANSWER")
             .expect("a form")
             .1;
+        let mut is_done = true;
         let mut answer = String::from("<<<IMPLEMENT-EPIC-ANSWER");
         for line in form.lines() {
             if line.starts_with("heads: ") {
@@ -87,6 +88,11 @@ pub mod review_engine_verifying_tests {
             if let Some((name, _)) = name.filter(|(name, _)| !name.starts_with("new")) {
                 let word = if done(name) { "done" } else { "not done" };
                 let _ = writeln!(answer, "## {name}. {word}: line 1 of {name}");
+                is_done = done(name);
+            }
+            if let Some((case, _)) = line.split_once(": <holds or fails>") {
+                let word = if is_done { "holds" } else { "fails" };
+                let _ = writeln!(answer, "{case}: {word}: line 1");
             }
         }
         let mut count = 0;
@@ -106,12 +112,18 @@ pub mod review_engine_verifying_tests {
         steps: Vec<Step>,
         /// The late PRs with the paths that each changed, where there are several.
         late: BTreeMap<String, BTreeSet<TreePath>>,
+        /// What the reviews of what is checked left without a repair.
+        leaves: Vec<Carried>,
     }
 
     impl Cycle {
         fn new() -> Self {
+            Self::settled_by(&agrees)
+        }
+
+        fn settled_by(says: &Says<'_>) -> Self {
             let epic = Epic::mapped();
-            let stand = epic.goes((&[], ledger()), &alone, &agrees);
+            let stand = epic.goes((&[], ledger()), &alone, says);
             let Ok(Stand::Done(result)) = stand else {
                 panic!("{stand:?}");
             };
@@ -128,6 +140,7 @@ pub mod review_engine_verifying_tests {
                 root,
                 steps: vec![child],
                 late: BTreeMap::new(),
+                leaves: Vec::new(),
                 epic,
             }
         }
@@ -163,6 +176,7 @@ pub mod review_engine_verifying_tests {
                 }],
                 prs: Vec::new(),
                 left: Vec::new(),
+                leaves: self.leaves.clone(),
                 described: BTreeMap::from([(REPAIR.to_owned(), "# It holds\n".to_owned())]),
                 kept: false,
                 only_repairs: false,
@@ -426,12 +440,24 @@ pub mod review_engine_verifying_tests {
     /// record.
     #[test]
     fn late_work_is_checked_by_the_generic_reviewer() {
-        let cycle = Cycle::new();
+        let mut cycle = Cycle::new();
+        // No snapshot has what its review left.
+        cycle.leaves = vec![leave("s3.leave.R1-B002", "An empty name passes")];
         let done = cycle.late_to_the_end(&|call, stage| match call.duty {
             Duty::Check => {
                 assert_eq!(call.reviewer.as_str(), "epic-generic");
                 let note = fs::read_to_string(stage.join("note.md")).expect("note");
                 assert!(note.contains("a/app!13"), "{note}");
+                assert!(note.contains("`review/epic/left.md`"), "{note}");
+                let brief = fs::read_to_string(stage.join("brief.md")).expect("the brief");
+                let again = brief
+                    .split_once("\n## What to raise again\n")
+                    .expect("it may")
+                    .1;
+                assert!(again.contains("unless you have new evidence"), "{again}");
+                let left = stage.join("review/epic/left.md");
+                let left = fs::read_to_string(left).expect("what was left");
+                assert!(left.contains("src/a.rs:9 refuses it"), "{left}");
                 checks(stage, |_| panic!("nothing to judge"), LOCK)
             }
             _ => agrees(call, stage),
@@ -460,6 +486,7 @@ pub mod review_engine_verifying_tests {
                 item: ItemId::new("s1.F1").expect("an item"),
                 severity: Severity::Critical,
                 why: "it is cut, as src/a.rs and src/b.rs show".to_owned(),
+                changed: Vec::new(),
             }),
         }];
         let done = cycle.late_to_the_end(&|call, stage| match call.duty {
@@ -467,6 +494,41 @@ pub mod review_engine_verifying_tests {
             _ => agrees(call, stage),
         });
         assert!(done.harms[0].private);
+    }
+
+    /// So is one in the file of a private defect of an earlier round.
+    #[test]
+    fn a_check_that_lands_beside_a_private_defect_is_private() {
+        let word = "repair | moderate | src/a.rs:1 shows an attacker the credential";
+        let cycle = Cycle::settled_by(&|call, stage| says_of_all(call, stage, word));
+        let done = cycle.late_to_the_end(&|call, stage| match call.duty {
+            Duty::Check => checks(stage, |_| true, LOCK),
+            _ => agrees(call, stage),
+        });
+        assert!(done.harms[0].private);
+        // Also of an earlier focused check.
+        let cycle = Cycle::new();
+        cycle.late_to_the_end(&|call, stage| match call.duty {
+            Duty::Check => checks(stage, |_| true, LOCK),
+            _ => says_of_all(call, stage, word),
+        });
+        let next = Subject {
+            place: late_place(EPIC, 2),
+            ..cycle.late()
+        };
+        let door = LOCK.replace("leaves the lock", "shuts the door");
+        let says = |call: &CallId, stage: &Path| match call.duty {
+            Duty::Check => checks(stage, |_| true, &door),
+            _ => agrees(call, stage),
+        };
+        let stand = cycle.with(&says, |merged, calls| merged.late(&next, calls));
+        assert!(stand.expect("a stand").expect("the end").harms[0].private);
+        let other = Cycle::new();
+        let done = other.late_to_the_end(&|call, stage| match call.duty {
+            Duty::Check => checks(stage, |_| true, LOCK),
+            _ => agrees(call, stage),
+        });
+        assert!(!done.harms[0].private);
     }
 
     /// A late PR undoes a repair that held. Nobody judges the defect again, and it is

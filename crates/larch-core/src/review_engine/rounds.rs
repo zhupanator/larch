@@ -3,26 +3,33 @@
 //! Both follow from its records alone, whoever wrote them: an owner that takes
 //! over and a new session find the same round. Nobody gives a round's number.
 //!
-//! A child has a search, a check of its repairs and, as the last resort, one
-//! more. Only a repair opens the next round, so a claim that was filed or
-//! discarded opens none, and neither does a retry, a stand-in or a wait.
+//! A child has a search, a check of its repairs beside a search of what they changed
+//! and, as the last resort, one more check (#10762). Only a repair opens the next
+//! round, so a claim that was filed or left opens none, and neither does a retry, a
+//! stand-in or a wait. What opens the third one is [`Opens`]'s to say.
 
 use super::{
     call::{CallId, Duty},
-    checked::Checked,
+    checked::{Checked, Dispute},
     claims::{Inventory, Sorting},
     conversation::role,
-    division::unsearched,
+    division::{uninformed, unsearched},
     left::{Carried, Cause, Gap, LastRepair, Left},
     panel::{Level, ROLES, Right},
     record::{Record, RecordRef, write},
     repairs::{Answer, Due, Push, Repairs},
     settled::{Contest, Settlement},
-    subject::{ClaimRef, Commit, Place, Revision, Unit},
+    settling::item_id,
+    subject::{ClaimRef, Commit, FindingRef, ItemId, Place, Revision, Severity, Unit},
 };
+use std::{collections::BTreeSet, fmt};
 
 /// The rounds that a child's review may have.
 pub const ROUNDS: u8 = 3;
+
+/// The last of them in which somebody searches: the first round the whole change, and
+/// this one what changed since.
+pub const LAST_SEARCH: u8 = 2;
 
 /// What one round has on record.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -30,6 +37,10 @@ pub struct Round {
     /// The check of the last round's repairs, which opens every round but the
     /// first.
     pub checked: Option<Checked>,
+    /// What the author disputes of it.
+    pub dispute: Option<Dispute>,
+    /// The check after that.
+    pub rechecked: Option<Checked>,
     pub claims: Option<Inventory>,
     /// The newest one, after the owner's contest if there was one.
     pub settlement: Option<Settlement>,
@@ -40,6 +51,73 @@ pub struct Round {
     pub repairs: Vec<Push>,
     /// The assignments of a finder that was out.
     pub gaps: Vec<Gap>,
+}
+
+impl Round {
+    /// The check of the last round's repairs as it stands.
+    #[must_use]
+    pub const fn verdicts(&self) -> Option<&Checked> {
+        match &self.rechecked {
+            Some(checked) => Some(checked),
+            None => self.checked.as_ref(),
+        }
+    }
+}
+
+/// Why a push opens the round after its own.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Opens {
+    /// The first round was repaired.
+    Repairs,
+    /// The repair of something severe was not complete, and is made again.
+    Incomplete(ItemId),
+    /// Something severe that the round itself found was repaired.
+    Severe(ItemId),
+    /// A failed job or a conflict was repaired by another change than the reviewed one.
+    Outside(Cause),
+}
+
+impl fmt::Display for Opens {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Repairs => write!(f, "what the first search found was repaired"),
+            Self::Incomplete(id) => write!(f, "the repair of the severe {id} was incomplete"),
+            Self::Severe(id) => write!(f, "the severe {id} was found late and repaired"),
+            Self::Outside(cause) => write!(f, "{cause} was repaired with a change"),
+        }
+    }
+}
+
+impl Opens {
+    /// Whether and why `push`, one of the round `round` that holds `of`, opens the next.
+    fn of(round: u8, of: &Round, push: &Push) -> Option<Self> {
+        if round >= ROUNDS || !push.needs_check() {
+            return None;
+        }
+        if round < LAST_SEARCH {
+            return Some(Self::Repairs);
+        }
+        let fixed = || {
+            (push.repairs.due.iter().zip(&push.repairs.answers))
+                .filter(|(_, answer)| matches!(answer, Answer::Fixed(_)))
+                .map(|(due, _)| due)
+        };
+        let severe = fixed()
+            .filter(|due| due.severity == Severity::Critical)
+            .find_map(|due| due.cause.item());
+        if let Some(id) = severe {
+            let is_open = (of.verdicts().iter().flat_map(|it| &it.verdicts))
+                .any(|it| !it.done && it.cause.item() == Some(id));
+            return Some(if is_open {
+                Self::Incomplete(id.clone())
+            } else {
+                Self::Severe(id.clone())
+            });
+        }
+        let is_changed = !push.changes.iter().all(|it| it.equivalent);
+        let outside = fixed().find(|due| due.cause.item().is_none());
+        (outside.filter(|_| is_changed)).map(|due| Self::Outside(due.cause.clone()))
+    }
 }
 
 /// The records of one child's review.
@@ -55,7 +133,8 @@ pub struct History<'a> {
 pub enum Next {
     /// The reviewers read the change.
     Search,
-    /// The frontier reviewer checks the repairs of the round before.
+    /// The frontier reviewer checks the repairs of the round before. In the second round
+    /// another conversation of it searches what changed since the first, at the same time.
     Check { round: u8 },
     /// The two voices settle the new claims.
     Settle { round: u8 },
@@ -114,7 +193,7 @@ impl History<'_> {
         if let Some(next) = unread(round, last)? {
             return Ok(next);
         }
-        if last.repairs.iter().any(Push::needs_check) && round < ROUNDS {
+        if (last.repairs.iter()).any(|push| Opens::of(round, last, push).is_some()) {
             return Ok(Next::Check { round: round + 1 });
         }
         let mut due = if last.repairs.is_empty() {
@@ -140,7 +219,7 @@ impl History<'_> {
     /// What the round's check and settlement ask to repair: first what isn't
     /// done, under the condition it had.
     pub(super) fn due(&self, round: u8, of: &Round) -> Result<Vec<Due>, String> {
-        let mut due = match (&of.checked, self.repaired_before(round)) {
+        let mut due = match (of.verdicts(), self.repaired_before(round)) {
             (Some(checked), Some(repairs)) => checked.still_due(repairs),
             _ => Vec::new(),
         };
@@ -178,11 +257,11 @@ impl History<'_> {
             .map(|it| &it.repairs)
     }
 
-    /// Whether the last push of the round before opened `round`.
-    fn opened(&self, round: u8) -> bool {
-        let before = usize::from(round).checked_sub(2);
-        let last = before.and_then(|it| self.rounds.get(it)?.repairs.last());
-        last.is_some_and(Push::needs_check)
+    /// Why the last push of the round before opened `round`, `None` when it didn't.
+    #[must_use]
+    pub fn opened(&self, round: u8) -> Option<Opens> {
+        let before = self.rounds.get(usize::from(round).checked_sub(2)?)?;
+        Opens::of(round - 1, before, before.repairs.last()?)
     }
 
     fn verify(&self) -> Result<(), String> {
@@ -202,8 +281,10 @@ impl History<'_> {
     /// Whether the records of one round follow from those before.
     fn fits(&self, round: u8, place: &Place, of: &Round) -> Result<(), String> {
         if round > 1 {
-            let repairs = (self.repaired_before(round).filter(|_| self.opened(round)))
-                .ok_or("no repair of the round before opened it")?;
+            let repairs = (self
+                .repaired_before(round)
+                .filter(|_| self.opened(round).is_some()))
+            .ok_or("no repair of the round before opened it")?;
             if let Some(checked) = &of.checked
                 && (checked.repairs != name(repairs)?
                     || checked.call.place != *place
@@ -216,16 +297,26 @@ impl History<'_> {
             }
         }
         let opened = of.checked.is_some() == (round > 1);
+        fits_dispute(place, of)?;
         if let Some(claims) = &of.claims {
             let before: Vec<Inventory> = (self.rounds[..usize::from(round) - 1].iter())
                 .filter_map(Round::as_settled)
                 .collect();
             let raised = of.checked.as_ref().map(|it| it.inventory(&before));
             let own = raised.transpose()?.is_none_or(|raised| {
-                Inventory {
-                    sorting: claims.sorting.clone(),
-                    ..raised
-                } == *claims
+                if round > LAST_SEARCH {
+                    let sorting = claims.sorting.clone();
+                    return Inventory { sorting, ..raised } == *claims;
+                }
+                // A search found the others.
+                let found = |it: &Inventory| -> BTreeSet<FindingRef> {
+                    let known = it.known.iter().map(|it| &it.from);
+                    let claims = it.claims.iter().flat_map(|it| &it.from);
+                    claims.chain(known).cloned().collect()
+                };
+                claims.revisions == raised.revisions
+                    && (raised.answered.iter()).all(|it| claims.answered.contains(it))
+                    && found(&raised).is_subset(&found(claims))
             });
             if !opened || claims.place != *place || !own {
                 return Err("its claims aren't those that it raised".to_owned());
@@ -251,7 +342,7 @@ impl History<'_> {
             return Err("its repairs are another round's".to_owned());
         }
         let (_, earlier) = of.repairs.split_last().unwrap_or((first, &[]));
-        if round < ROUNDS && earlier.iter().any(Push::needs_check) {
+        if (earlier.iter()).any(|push| Opens::of(round, of, push).is_some()) {
             return Err("it was repaired twice without a check between".to_owned());
         }
         let mut before = of.claims.as_ref().map(|it| it.revisions.as_slice());
@@ -284,18 +375,22 @@ impl History<'_> {
         let Next::Agree { round } = self.next(&[])? else {
             return Err("the review hasn't ended".to_owned());
         };
-        let last = self.rounds.last().ok_or("nobody reviewed anything")?;
-        let claims = last.claims.as_ref().ok_or("nobody reviewed anything")?;
         let mut repairs = Vec::new();
-        for push in last.repairs.iter().filter(|it| it.needs_check()) {
-            for (due, answer) in push.repairs.due.iter().zip(&push.repairs.answers) {
-                if let Answer::Fixed(fix) = answer {
-                    repairs.push(LastRepair {
-                        due: due.clone(),
-                        fix: (**fix).clone(),
-                        reviewed: claims.revisions.clone(),
-                        changes: push.changes.clone(),
-                    });
+        for (number, of) in self.numbered() {
+            let claims = of.claims.as_ref().ok_or("nobody reviewed anything")?;
+            // The one that opened the next round was checked there.
+            let unchecked = (of.repairs.iter())
+                .filter(|it| it.needs_check() && Opens::of(number, of, it).is_none());
+            for push in unchecked {
+                for (due, answer) in push.repairs.due.iter().zip(&push.repairs.answers) {
+                    if let Answer::Fixed(fix) = answer {
+                        repairs.push(LastRepair {
+                            due: due.clone(),
+                            fix: (**fix).clone(),
+                            reviewed: claims.revisions.clone(),
+                            changes: push.changes.clone(),
+                        });
+                    }
                 }
             }
         }
@@ -304,7 +399,7 @@ impl History<'_> {
             place: self.at(round),
             revisions: revisions.to_vec(),
             repairs,
-            disagreements: self.disagreements(),
+            disagreements: self.disagreements()?,
             open: Vec::new(),
             gaps: (self.rounds.iter())
                 .flat_map(|it| it.gaps.clone())
@@ -321,15 +416,26 @@ impl History<'_> {
         pushed.or_else(read).map(Vec::as_slice)
     }
 
-    /// Every disagreement of every round.
-    fn disagreements(&self) -> Vec<Carried> {
+    /// Every disagreement of every round, and what the voices left together: the final
+    /// review reads both.
+    fn disagreements(&self) -> Result<Vec<Carried>, String> {
         let mut all = Vec::new();
-        for round in self.rounds {
-            if let (Some(settlement), Some(inventory)) = (&round.settlement, &round.claims) {
+        for of in self.rounds {
+            if let (Some(settlement), Some(inventory)) = (&of.settlement, &of.claims) {
                 all.extend(disagreements(settlement, inventory));
             }
+            // After what its owner contested, as it was settled then.
+            let Some(inventory) = of.as_settled() else {
+                continue;
+            };
+            for group in inventory.routed()?.left {
+                let item = item_id(&inventory.place, &group.claims[0])?;
+                if all.iter().all(|it: &Carried| it.item != item) {
+                    all.push(Carried::left(item, group, &inventory));
+                }
+            }
         }
-        all
+        Ok(all)
     }
 }
 
@@ -343,9 +449,42 @@ pub fn disagreements<'a>(
     items.filter_map(|item| Carried::of(item, inventory))
 }
 
+/// Whether what the author disputes of the check in `of`, and the check after it, go on
+/// from that check.
+fn fits_dispute(place: &Place, of: &Round) -> Result<(), String> {
+    let Some(dispute) = &of.dispute else {
+        return (of.rechecked.is_none())
+            .then_some(())
+            .ok_or_else(|| "its check was made again, and nobody disputed it".to_owned());
+    };
+    let checked = of
+        .checked
+        .as_ref()
+        .ok_or("a check is disputed that isn't there")?;
+    if dispute.place != *place || dispute.checked != name(checked)? {
+        return Err("another check than its own is disputed".to_owned());
+    }
+    let is_open =
+        |id: &ItemId| (checked.verdicts.iter()).any(|it| !it.done && it.cause.item() == Some(id));
+    if let Some(one) = dispute.items.iter().find(|it| !is_open(&it.item)) {
+        return Err(format!(
+            "{} is disputed, and no check calls it open",
+            one.item
+        ));
+    }
+    let Some(again) = &of.rechecked else {
+        return Ok(());
+    };
+    if again.dispute != Some(name(dispute)?) || checked.after(dispute, again)? != *again {
+        return Err("the check after the dispute doesn't go on from the first".to_owned());
+    }
+    Ok(())
+}
+
 /// What the round still lacks before its repairs, `None` when all is settled.
 fn unread(round: u8, of: &Round) -> Result<Option<Next>, String> {
-    if round > 1 && of.checked.is_none() {
+    let is_checked = of.checked.is_some() && (round > LAST_SEARCH || of.claims.is_some());
+    if round > 1 && !is_checked {
         return Ok(Some(Next::Check { round }));
     }
     let Some(claims) = &of.claims else {
@@ -359,9 +498,15 @@ fn unread(round: u8, of: &Round) -> Result<Option<Next>, String> {
     if !claims.answered.iter().any(is_frontier) {
         return Err("no frontier reviewer answered".to_owned());
     }
-    let parts = (claims.answered.iter()).filter(|it| it.duty == Duty::Search && is_frontier(it));
-    if let Some(part) = unsearched(parts.map(|it| &it.assignment)).first() {
+    let parts = || (claims.answered.iter()).filter(|it| it.duty == Duty::Search && is_frontier(it));
+    if let Some(part) = unsearched(parts().map(|it| &it.assignment)).first() {
         return Err(format!("nobody searched part {part} of the change"));
+    }
+    if round == 1 && uninformed(parts().map(|it| &it.assignment)) {
+        return Err("nobody searched for what the parts missed".to_owned());
+    }
+    if round == LAST_SEARCH && parts().next().is_none() {
+        return Err("nobody searched what changed since the first round".to_owned());
     }
     // Another finder may be out, which is then on record.
     let finders = ROLES
@@ -384,5 +529,9 @@ fn unread(round: u8, of: &Round) -> Result<Option<Next>, String> {
         .settlement
         .as_ref()
         .map_or_else(|| !claims.claims.is_empty(), |it| contest != it.contest);
-    Ok(open.then_some(Next::Settle { round }))
+    if open {
+        return Ok(Some(Next::Settle { round }));
+    }
+    let is_disputed = of.dispute.is_some() != of.rechecked.is_some();
+    Ok(is_disputed.then_some(Next::Check { round }))
 }

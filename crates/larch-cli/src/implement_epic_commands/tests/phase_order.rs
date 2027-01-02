@@ -190,7 +190,14 @@ mod phase_order_tests {
                             .filter_map(|it| Some(it.split_once(' ')?.0));
                         let like = like.collect::<Vec<_>>().join(", ");
                         let file = self.host.run.dir.join("my-look");
-                        fs::write(&file, format!("## 1 B001\nat: {like}\n")).expect("answer");
+                        // Nobody knows what its reviewers read, so it needs other words.
+                        let needs = lines
+                            .iter()
+                            .any(|it| it.starts_with("line s1 word 1 B001: "));
+                        assert!(needs, "{lines:?}");
+                        let words = "title: an old stop\nfailure: it stops\nevidence: code src/a.rs:1: it stops";
+                        fs::write(&file, format!("## 1 B001\nat: {like}\n{words}\n"))
+                            .expect("answer");
                         let claims = lines
                             .iter()
                             .find_map(|it| it.strip_prefix("line s1 claims "));

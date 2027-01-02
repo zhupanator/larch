@@ -194,7 +194,7 @@ mod review_engine_repair_check_tests {
         )
     }
 
-    const DONE: &str = "## 7b-1. done: refused at each byte\nnew: 0";
+    const DONE: &str = "## 7b-1. done: refused at each byte\ncase 1: holds: refused\ncase 2: holds: refused\nnew: 0";
 
     /// A reviewer's directory whose search took 100 tokens, and the launches.
     struct Reviewer {
@@ -258,6 +258,17 @@ mod review_engine_repair_check_tests {
             lost: Option<&Launched>,
             reply: &dyn Fn(&Launch, &Path) -> Result<Brought, String>,
         ) -> Result<Ended<Checked>, String> {
+            self.check_on((round, id, &runs_on(account)), before, lost, reply)
+        }
+
+        /// The same, on all that `on` names.
+        fn check_on(
+            &self,
+            (round, id, on): (&Round, &CallId, &RunsOn),
+            before: &[Inventory],
+            lost: Option<&Launched>,
+            reply: &dyn Fn(&Launch, &Path) -> Result<Brought, String>,
+        ) -> Result<Ended<Checked>, String> {
             let review = [("diff-1.patch".to_owned(), "the whole".to_owned())];
             let material = Material {
                 note: "the note",
@@ -272,9 +283,10 @@ mod review_engine_repair_check_tests {
                     demands: None,
                     dir: &self.path(),
                     call: id,
-                    runs_on: Ok(&runs_on(account)),
+                    runs_on: Ok(on),
                     material: &material,
                     repairs: &round.named,
+                    dispute: None,
                     holds: &|_| Ok(true),
                     ledger: ledger(),
                     lost,
@@ -396,7 +408,7 @@ mod review_engine_repair_check_tests {
         let reviewer = Reviewer::new();
         let first = round(1, 'c', "none: it writes nothing");
         let id = call(2, Duty::Check);
-        let found = "## 7b-1. not done: a file cut in a line still reads\n## new 1. the lock stays\nat: src/a.rs:20\nAfter a refusal nobody can write.\nAssumption: none\nRepair: let it go\nnew: 1";
+        let found = "## 7b-1. not done: a file cut in a line still reads\ncase 1: holds: refused\ncase 2: fails: it reads\n## new 1. the lock stays\nat: src/a.rs:20\nAfter a refusal nobody can write.\nAssumption: none\nRepair: let it go\nnew: 1";
         let ended = reviewer
             .check((&first, &id, "a"), None, &|launch, stage| {
                 assert_eq!(launch.resume.as_deref(), Some(THREAD));
@@ -487,7 +499,7 @@ mod review_engine_repair_check_tests {
     fn a_stopped_check_goes_on_and_repeats_no_call() {
         let first = round(1, 'c', "none: it writes nothing");
         let id = call(2, Duty::Check);
-        // Before the launch: the choice stands, whatever the account is now.
+        // Before the launch: a choice with a session stands, whatever the account is now.
         let reviewer = Reviewer::new();
         let mut conversation = reviewer.conversation();
         conversation.plan(&id, &runs_on("a")).expect("planned");
@@ -608,6 +620,61 @@ mod review_engine_repair_check_tests {
                 assert_eq!(reviewer.launched() - launched, left);
                 assert_eq!(charged(&reviewer.conversation()).0, 120);
             }
+        }
+    }
+
+    /// B587 of #10465: a first call ends before it has a session, and another account
+    /// takes the place of its own under the same name. Each launch costs what the
+    /// account it was made on pays.
+    #[test]
+    fn a_launch_without_a_session_is_priced_by_the_account_it_is_made_on() {
+        let first = round(1, 'c', "none: it writes nothing");
+        let id = call(2, Duty::Check);
+        let model = "gpt-6.3-astra";
+        let paid = |billing: Billing| RunsOn {
+            setup: Setup {
+                model: model.to_owned(),
+                ..runs_on("epic").setup
+            },
+            billing,
+            ..runs_on("epic")
+        };
+        let [old, new] = [Billing::Subscription, Billing::Metered];
+        for ran in [Ran::Stopped, Ran::SignedOut] {
+            let reviewer = Reviewer::new();
+            reviewer.keep(&Conversation::new(&id));
+            let halts = |_: &Launch, _: &Path| {
+                Ok(Brought {
+                    ran: ran.clone(),
+                    answer: String::new(),
+                    session: None,
+                    spent: Spent::default(),
+                })
+            };
+            for billing in [old, old, new] {
+                let ended = reviewer.check_on((&first, &id, &paid(billing)), &[], None, &halts);
+                assert!(
+                    matches!(ended, Ok(Ended::Stopped | Ended::SignedOut)),
+                    "{ended:?}"
+                );
+            }
+            let ended = reviewer.check_on((&first, &id, &paid(new)), &[], None, &|_, _| {
+                Ok(brought("s2", says('c', DONE), 40))
+            });
+            assert!(matches!(ended, Ok(Ended::Answered(_))), "{ended:?}");
+            let expected = [old, old, new, new];
+            let launched: Vec<RunsOn> = (reviewer.launches.borrow().iter())
+                .map(|launch| launch.runs_on.clone())
+                .collect();
+            assert_eq!(launched, expected.map(paid));
+            let conversation = reviewer.conversation();
+            let rates: Vec<_> = (conversation.calls[0].executions.iter())
+                .map(|one| one.rate)
+                .collect();
+            let prices = ledger().prices;
+            let due = expected.map(|billing| prices.lookup(model, billing).expect("a price"));
+            assert_eq!(rates, due);
+            assert_eq!(conversation.generations.len(), 2, "one for each account");
         }
     }
 

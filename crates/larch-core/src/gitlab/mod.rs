@@ -28,6 +28,7 @@ pub use model::{
     GitLabRepositoryFile, GitLabResourceId, GitLabSquashOption, GitLabState, GitLabStateEvent,
     GitLabStateEventInput, GitLabStatus, GitLabUser, GitLabWorkItem, GitLabWorkItemChild,
     GitLabWorkItemState, GitLabWorkItemType, GitLabWorkItemUpdate, classify_failure_reason,
+    is_for_members,
 };
 pub use reference::{
     GitLabLabelId, GitLabNamespacePath, GitLabProjectPath, GitLabReference, GitLabReferenceError,

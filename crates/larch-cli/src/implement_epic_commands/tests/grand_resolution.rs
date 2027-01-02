@@ -2474,6 +2474,43 @@ none
         }
     }
 
+    /// A forge that gives another reason each time for what it doesn't do is no progress:
+    /// the job ends and says what it waits for.
+    #[test]
+    fn another_reason_is_no_progress() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.wants = Box::new(|_, _| "");
+            let play = Play::new(kind, script);
+            let n = play.names();
+            let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            let forge = play.epic.world.forge.clone();
+            // Once the child that writes the note has its issue.
+            let refuse = {
+                let forge = forge.clone();
+                move || {
+                    for number in 0..40 {
+                        let why = format!("request {number} failed");
+                        forge.script_refusal("open_issues", FailureKind::Denied, &why);
+                    }
+                }
+            };
+            let hook = larch_test_support::CallHook(Box::new(refuse));
+            (forge.state().before).insert("create_issue".to_owned(), hook);
+            while play.steps().is_empty() {
+                play.job().expect("grand-resolve");
+                play.answer();
+            }
+            assert!(play.land());
+            let lines = play.job().expect("grand-resolve").lines;
+            assert!(lines.iter().any(|it| it.starts_with("held")), "{lines:?}");
+            assert!(!forge.state().refusals["open_issues"].is_empty());
+            forge.state().refusals.clear();
+            play.play();
+            assert!(play.state().is_over());
+        }
+    }
+
     /// Acceptance 7: nobody knows whether the forge made an issue. It is not made again
     /// before the forge's list would have it.
     #[test]

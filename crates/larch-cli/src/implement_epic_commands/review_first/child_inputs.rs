@@ -23,7 +23,7 @@ use super::{
 use crate::review_engine_commands::{
     child_rounds::folder,
     driving::{load, save, text, written},
-    keeping::{INPUTS, REVIEWS},
+    keeping::{DESCRIBED, DESCRIBED_LAST, INPUTS, REVIEWS},
     searching::rule_files,
 };
 use larch_adapters::{EntryKind, GixRepository, remove_file_if_present};
@@ -38,11 +38,14 @@ use larch_core::{
     review_engine::{
         division::{Division, File, warning},
         fixed::{Fixed, FixedChange, FixedText, Opened},
+        left::Cause,
         material::{Origin, PrChange},
+        repairs::Push,
         rounds::ROUNDS,
         subject::{Commit, Digest, Place, Revision},
     },
 };
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, TryLockError},
@@ -149,6 +152,20 @@ impl Inputs {
             read(texts.clone(), &self.fixed.texts)?,
             read(texts.join(RULES), &self.fixed.rules)?,
         ])
+    }
+
+    /// The title and description of the PR `number` as it was reviewed first. `None` where
+    /// they were read anew since, and are others by then.
+    ///
+    /// # Errors
+    /// A text that can't be read.
+    pub fn first_text(&self, number: u32) -> Result<Option<String>, String> {
+        let told = text(&self.dir.join(TEXTS).join(format!("pr-{number}.md")))?;
+        let digest = &self.fixed.changes[number as usize - 1].description;
+        Ok(told.filter(|told| {
+            let plain = told.strip_prefix("# ").and_then(|it| it.strip_suffix('\n'));
+            plain.is_some_and(|it| Digest::of(it) == *digest)
+        }))
     }
 
     /// Record `fixed` in place of what is there.
@@ -956,6 +973,190 @@ pub fn goes_elsewhere(
         format!("{pr}: no round has on record which branch it was reviewed for")
     };
     Ok(goes.first().map(unknown))
+}
+
+/// What the check of a round read of a PR's title and description.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum Described {
+    Whole(Digest),
+    /// One that repairs of findings were made in alone.
+    Staying {
+        digest: Digest,
+        stays: Vec<Stays>,
+    },
+}
+
+/// What a description got in place of a change of the code, and which findings it repairs.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stays {
+    pub of: Vec<Cause>,
+    pub lines: Vec<Digest>,
+    /// The lines' words, where all PRs of the review are of one project: the record is
+    /// posted on one of them, and can't tell another project's readers of a private text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<String>,
+}
+
+impl Stays {
+    /// The lines `words`, which only the record of a review `in_one` project has as such.
+    pub fn new(of: Vec<Cause>, words: Vec<String>, in_one: bool) -> Self {
+        let lines = words.iter().map(|it| Digest::of(it)).collect();
+        let words = if in_one { words } else { Vec::new() };
+        Self { of, lines, words }
+    }
+
+    /// Whether any of its findings is repaired anew by `pushes`, and the others.
+    pub fn anew(&self, pushes: &[Push]) -> (bool, Vec<Cause>) {
+        let due = |of: &&Cause| {
+            let mut due = pushes.iter().flat_map(|it| &it.repairs.due);
+            !due.any(|it| it.cause == **of)
+        };
+        let others: Vec<Cause> = self.of.iter().filter(due).cloned().collect();
+        (others.len() < self.of.len(), others)
+    }
+
+    /// Those of its lines that `text` has, or hasn't.
+    pub fn part(&self, text: &str, has: bool) -> Self {
+        let in_text: BTreeSet<String> = text
+            .lines()
+            .map(|it| Digest::of(it.trim()).to_string())
+            .collect();
+        let is_part = |it: &Digest| in_text.contains(&it.to_string()) == has;
+        Self {
+            of: self.of.clone(),
+            lines: self
+                .lines
+                .iter()
+                .filter(|it| is_part(it))
+                .cloned()
+                .collect(),
+            words: { self.words.iter() }
+                .filter(|it| is_part(&Digest::of(it)))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// Its first line, in words where the record or `dir`, which has what the check read,
+    /// tells them.
+    ///
+    /// # Errors
+    /// A folder that can't be read.
+    pub fn first(&self, dir: &Path) -> Result<Option<String>, String> {
+        if let Some(words) = self.words.first() {
+            return Ok(Some(words.clone()));
+        }
+        for name in all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))? {
+            if name.starts_with("pr-") {
+                let read = text(&dir.join(name))?.unwrap_or_default();
+                let mut read = read.lines().map(str::trim);
+                if let Some(words) = read.find(|it| self.lines.first() == Some(&Digest::of(it))) {
+                    return Ok(Some(words.to_owned()));
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl Described {
+    /// The text `told`, in which `stays` has to stay.
+    pub fn new(told: &str, stays: Vec<Stays>) -> Self {
+        let digest = Digest::of(told);
+        if stays.is_empty() {
+            Self::Whole(digest)
+        } else {
+            Self::Staying { digest, stays }
+        }
+    }
+
+    pub const fn digest(&self) -> &Digest {
+        match self {
+            Self::Whole(digest) | Self::Staying { digest, .. } => digest,
+        }
+    }
+
+    pub fn stays(&self) -> &[Stays] {
+        match self {
+            Self::Whole(_) => &[],
+            Self::Staying { stays, .. } => stays,
+        }
+    }
+}
+
+/// What of `stays` isn't in `now`, in words: the line itself where `dir`, which has what
+/// the check read, is of this machine.
+///
+/// # Errors
+/// A folder that can't be read.
+pub fn lost(pr: &str, stays: &Stays, (dir, now): (&Path, &str)) -> Result<Option<String>, String> {
+    let gone = stays.part(now, false);
+    if gone.lines.is_empty() {
+        return Ok(None);
+    }
+    let words = gone.first(dir)?;
+    let of: Vec<String> = stays.of.iter().map(ToString::to_string).collect();
+    let back = words.map_or_else(
+        || "its earlier text, which this machine doesn't have".to_owned(),
+        |words| format!("`{words}`"),
+    );
+    Ok(Some(format!(
+        "{pr}: its title or description lost the repair of {}, which was checked there: put back {back}",
+        of.join(", ")
+    )))
+}
+
+/// What `file` has under each name, nothing where it isn't there.
+///
+/// # Errors
+/// It can't be read.
+pub fn by_name<T: DeserializeOwned>(file: &Path) -> Result<BTreeMap<String, T>, String> {
+    (text(file)?)
+        .map_or_else(|| Ok(BTreeMap::new()), |it| serde_json::from_str(&it))
+        .map_err(|error| format!("{}: {error}", file.display()))
+}
+
+/// Which of the PRs `now`, each with its title and description, lost a repair that is in
+/// them alone, as the name of a guideline's exception, and that a check read until round
+/// `last`. Each other change of a description is its owner's. `pushes` came after that
+/// round.
+///
+/// # Errors
+/// A record that can't be read.
+pub fn unsaid(
+    step_dir: &Path,
+    last: &Place,
+    pushes: &[Push],
+    now: &[(&str, String)],
+) -> Result<Option<String>, String> {
+    if last.round < 2 {
+        return Ok(None);
+    }
+    // Where no check follows the text is kept once more, with the first repair.
+    let after = folder(step_dir, last.round).join(DESCRIBED_LAST);
+    let (file, pushes) = if text(&after)?.is_some() {
+        (after, pushes.get(1..).unwrap_or_default())
+    } else {
+        (folder(step_dir, last.round - 1).join(DESCRIBED), pushes)
+    };
+    let dir = file.parent().unwrap_or(step_dir);
+    let read: BTreeMap<String, Described> = by_name(&file)?;
+    for (pr, now) in now {
+        let Some(read) = read.get(*pr) else {
+            return Ok(Some(format!(
+                "{pr}: `{}` of the step's directory doesn't have what was read of its description",
+                file.strip_prefix(step_dir).unwrap_or(&file).display()
+            )));
+        };
+        for it in read.stays().iter().filter(|it| !it.anew(pushes).0) {
+            if let Some(why) = lost(pr, it, (dir, now))? {
+                return Ok(Some(why));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Write `texts` below `dir`.

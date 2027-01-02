@@ -30,25 +30,24 @@ pub struct ObjectSource {
 /// Compares pairs of `(reviewed, candidate)` commits read from a source, each
 /// by [`super::same::judge`], on one fetch: the index of the first pair whose
 /// candidate makes the reviewed change.
-pub type TreeJudge = fn(&ObjectSource, &[(String, String)]) -> Result<Option<usize>, String>;
+pub type TreeJudge = fn(&ObjectSource, &[(String, String)]) -> Result<Option<usize>, Failure>;
 
 /// A forge bound to no comparison: it can prove nothing.
 ///
 /// # Errors
 /// Always.
-pub fn no_judge(_: &ObjectSource, _: &[(String, String)]) -> Result<Option<usize>, String> {
-    Err("this forge has no tree comparison".to_owned())
+pub fn no_judge(_: &ObjectSource, _: &[(String, String)]) -> Result<Option<usize>, Failure> {
+    let why = "this forge has no tree comparison";
+    Err(Failure::new(FailureKind::Other, why))
 }
 
-/// `judge`'s answer as a forge's: a comparison that could not be made is a
-/// failure.
+/// `judge`'s answer as a forge's.
 pub fn judged(
     judge: TreeJudge,
     source: &ObjectSource,
     pairs: &[(String, String)],
 ) -> std::future::Ready<Result<Option<usize>, Failure>> {
-    let answer = judge(source, pairs);
-    std::future::ready(answer.map_err(|why| Failure::new(FailureKind::Other, why)))
+    std::future::ready(judge(source, pairs))
 }
 
 /// The PR's head ref on its target project.

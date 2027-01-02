@@ -13,7 +13,7 @@ pub mod review_engine_verifying_tests {
     use larch_core::{
         implement_epic::{
             epic_check::{Owed, Subject},
-            epic_snapshot::map::Map,
+            epic_snapshot::{Carried, Handed, map::Map},
             going_on::{self, Action, LateChecked, Repaired, Verified, check_place, late_place},
             grand_review::{Findings, New},
             repair_children::{Searched, noted},
@@ -23,9 +23,10 @@ pub mod review_engine_verifying_tests {
             asking::REQUEST,
             call::{CallId, Duty},
             conversation::Ran,
+            left::Open,
             material::{Origin, PrChange},
             record::{take, write},
-            subject::{Commit, Place, Revision, Severity},
+            subject::{Commit, ItemId, Place, Revision, Severity},
         },
     };
     use larch_test_support::git;
@@ -502,6 +503,27 @@ pub mod review_engine_verifying_tests {
         assert_eq!((harm.severity, harm.private), (Severity::Blocking, false));
         assert_eq!(harm.why, "a loss\nRequired: refuse it");
         assert_eq!(cycle.read().late_checked, [done]);
+    }
+
+    /// A defect in a file of what is kept private is private too, whoever raises it.
+    #[test]
+    fn a_check_that_lands_on_a_private_item_is_private() {
+        let mut cycle = Cycle::new();
+        cycle.epic.snapshot.gathered.carried = vec![Carried {
+            id: ItemId::new("kept-private.s1.F1").expect("an item"),
+            step: Some("s1".to_owned()),
+            demands: None,
+            what: Handed::Open(Open {
+                item: ItemId::new("s1.F1").expect("an item"),
+                severity: Severity::Critical,
+                why: "it is cut, as src/a.rs and src/b.rs show".to_owned(),
+            }),
+        }];
+        let done = cycle.late_to_the_end(&|call, stage| match call.duty {
+            Duty::Check => checks(stage, |_| true, LOCK),
+            _ => agrees(call, stage),
+        });
+        assert!(done.harms[0].private);
     }
 
     /// A late PR undoes a repair that held. Nobody judges the defect again, and it is

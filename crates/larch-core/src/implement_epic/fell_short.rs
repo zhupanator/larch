@@ -58,6 +58,9 @@ pub fn disputed(step: &str, evidence: &str) -> String {
     )
 }
 
+/// What a project is told where a check's words may be of what not everyone there can read.
+const UNTOLD: &str = "The check found the condition still unmet. What it said stays on the machine of the review: not everyone here can read all that it was given.";
+
 /// The repair of `check` whose child's review had left `harm`: the harm's name begins
 /// with the step's.
 fn left_by<'a>(check: &'a Verified, harm: &ItemId) -> Option<&'a Repaired> {
@@ -80,12 +83,13 @@ fn left_by<'a>(check: &'a Verified, harm: &ItemId) -> Option<&'a Repaired> {
 /// Each project gets only the words on its own repairs. They were never judged as a
 /// finding's are. Where they may be about security, tell of a repair that has a private
 /// finding, name another project, or are of a repair whose project nobody knows, the
-/// defect is private in every project.
+/// defect is private in every project. Where not everyone in a project can read each of
+/// `closed`, which the checkers were given, it gets no word of them.
 pub fn tell(
     own: &mut [Findings],
     (settlement, claims): (&Settlement, &Inventory),
     known: &[Findings],
-    checks: &[&Verified],
+    (checks, closed): (&[&Verified], &[String]),
 ) {
     let mut private: BTreeSet<ItemId> = BTreeSet::new();
     for check in checks {
@@ -153,5 +157,15 @@ pub fn tell(
     }
     for finding in own.iter_mut().flat_map(|it| &mut it.findings) {
         finding.private |= private.contains(finding.known_as());
+        // What is private goes into a file of this machine alone.
+        if !finding.private
+            && !closed.is_empty()
+            && let Some(told) = &mut finding.told
+        {
+            for one in &mut told.fell_short {
+                UNTOLD.clone_into(&mut one.why);
+            }
+            told.fell_short.dedup();
+        }
     }
 }

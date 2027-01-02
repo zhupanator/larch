@@ -10,6 +10,7 @@ use super::{
     posting,
     publishing::{Destination, establish, reserved},
     read_optional_file,
+    review_first::child_inputs,
     round_files::{self, check_pr},
     write_atomic,
 };
@@ -264,8 +265,14 @@ fn owner(run: &Run, step: &str, pr: &String) -> Result<Owner, String> {
 
 /// Whether a record of `step`'s rounds names `pr`.
 fn records_name(run: &Run, step: &str, pr: &String) -> Result<bool, String> {
-    let files = trusted(&run.dir.join("steps").join(step))?;
-    Ok(inputs::records(step, &files).any(|record| record.references().contains(pr)))
+    let dir = run.dir.join("steps").join(step);
+    let files = trusted(&dir)?;
+    Ok(
+        inputs::records(step, &files).any(|record| record.references().contains(pr))
+            || child_inputs::rounds(&dir)?
+                .iter()
+                .any(|(_, fixed)| fixed.prs().contains(pr)),
+    )
 }
 
 /// Refuse `pr` while a record carried into `step`'s directory names it: until

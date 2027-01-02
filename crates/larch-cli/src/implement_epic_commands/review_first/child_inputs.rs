@@ -22,7 +22,7 @@ use super::{
 };
 use crate::review_engine_commands::{
     child_rounds::folder,
-    driving::{load, save, text},
+    driving::{load, save, text, written},
     keeping::{INPUTS, REVIEWS},
     searching::rule_files,
 };
@@ -56,6 +56,42 @@ const RULES: &str = "rules";
 /// clones: its cleaning removes it, and no later run copies it as a record.
 fn commits(step_dir: &Path, place: &Place) -> Result<PathBuf, String> {
     Ok(clones_dir(step_dir)?.join(format!("review-commits-{}", place.round)))
+}
+
+/// The inputs of each round of the review in `step_dir`, and the round's folder.
+///
+/// # Errors
+/// A record that can't be read.
+pub fn rounds(step_dir: &Path) -> Result<Vec<(PathBuf, Fixed)>, String> {
+    let mut all = Vec::new();
+    for dir in (1..=ROUNDS).map(|round| folder(step_dir, round)) {
+        if let Some(fixed) = written::<Fixed>(&dir.join(INPUTS))? {
+            all.push((dir, fixed));
+        }
+    }
+    Ok(all)
+}
+
+/// The issues beside its own that the reviewers of the step in `step_dir` were given in
+/// any round. `None` where the text that lists them isn't here as a round was given it.
+///
+/// # Errors
+/// What can't be read.
+pub fn given(step_dir: &Path) -> Result<Option<Vec<String>>, String> {
+    let mut all = Vec::new();
+    let rounds = rounds(step_dir)?;
+    for (dir, fixed) in &rounds {
+        let list = text(&dir.join(TEXTS).join(context::ISSUES))?;
+        let is_it = |list: &String| {
+            let own = FixedText::of(context::ISSUES, list);
+            fixed.texts.contains(&own)
+        };
+        let Some(list) = list.filter(is_it) else {
+            return Ok(None);
+        };
+        all.extend(context::staged(&list));
+    }
+    Ok((!rounds.is_empty()).then_some(all))
 }
 
 /// A round's inputs and where they are.

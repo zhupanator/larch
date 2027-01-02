@@ -44,7 +44,7 @@ What was kept in an earlier cycle has been repaired since, or should have been. 
 
 Give each number its place in the part `## Examined` of your answer, with evidence that you read in the trees, never the map's word for it:
 
-- `holds`: at least one `code` line and one `test` line that show it. Where no test shows it, it doesn't hold. Only for an item that is about what a pull request or a commit says of itself, give a `contract epic/changes/<file>.md:<line>` line instead.
+- `holds`: at least one `code` line and one `test` line that show it. Where no test shows it, it doesn't hold. Only for an item that is about what a pull request or a commit says of itself, and that names no code and no test, give a `contract epic/changes/<file>.md:<line>` line instead.
 - `broken, finding <n>`: it doesn't hold, whole or in part. The finding of your answer with that number says why. Give a `code` line and a `test` line for this too. Where there is none, write `none` in place of the file, and where you looked.
 - `void`: nothing of it is demanded any more. Say which text shows that.
 - `unseen`: you couldn't tell. Say where you looked and what was missing. That is better than a guess. What nobody can see never counts as met.

@@ -314,7 +314,8 @@ pub struct Audience<'a> {
 impl Audience<'_> {
     /// Whether the settlement's own words can hold what somebody in a project can't
     /// read. Then the driver has to word each finding.
-    pub(crate) const fn has_others(&self) -> bool {
+    #[must_use]
+    pub const fn has_others(&self) -> bool {
         self.projects.len() > 1 || !self.closed.is_empty()
     }
 

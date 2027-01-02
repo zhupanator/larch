@@ -21,6 +21,7 @@ use crate::{
         checked::Verdict,
         grouping::{Group, Grouping, Lines, Need, On},
         left::Cause,
+        localizing::Audience,
         localizing::project_in,
         record::Record,
         remedies::{Choice, Note, Open, Plan, plans},
@@ -553,7 +554,7 @@ impl Owing {
         number: u16,
         (verdicts, confirmed, findings): (&[Verdict], &[Confirmed], &[Findings]),
         earlier: &[Findings],
-        (state, projects): (&State, &[String]),
+        (state, audience): (&State, Audience<'_>),
     ) -> Result<Vec<Event>, String> {
         let mut conditions = Vec::new();
         for (at, one) in (1..).zip(&self.targets) {
@@ -598,7 +599,7 @@ impl Owing {
             }
             if open.is_empty() {
                 // A focused check found it first.
-                open = found_late(&Harm::from(one.clone()), &self.prs, projects);
+                open = found_late(&Harm::from(one.clone()), &self.prs, audience);
             }
             harms.push((open, one.older));
         }
@@ -609,7 +610,7 @@ impl Owing {
                 Some((number, it)) => is_shown(it, number, verdicts)?,
                 None => false,
             };
-            harms.push((found_late(&one, &self.prs, projects), !is_shown));
+            harms.push((found_late(&one, &self.prs, audience), !is_shown));
         }
         let (mut before, mut regressions, mut after) = (Vec::new(), Vec::new(), Vec::new());
         for (open, older) in harms {
@@ -648,19 +649,19 @@ impl Owing {
 }
 
 /// The defect `harm` that a check found in the change of `prs`, for each of their
-/// projects. Its words are for all of `projects`: where there are several, none is
-/// told them.
+/// projects. Its words are for all of `audience`: where not everyone there can read what
+/// they come from, none is told them.
 #[must_use]
-pub fn found_late(harm: &Harm, prs: &[String], projects: &[String]) -> Vec<Open> {
+pub fn found_late(harm: &Harm, prs: &[String], audience: Audience<'_>) -> Vec<Open> {
     let mut of: BTreeSet<&str> = prs.iter().filter_map(|it| project_of(it)).collect();
     if of.is_empty() {
         // Nobody can tell which, and it must not get lost.
-        of.extend(projects.iter().map(String::as_str));
+        of.extend(audience.projects.iter().map(String::as_str));
     }
     let title = harm.why.lines().next().unwrap_or_default();
     let each = of.into_iter().map(|project| Open {
         project: project.to_owned(),
-        unworded: projects.len() > 1,
+        unworded: audience.has_others(),
         finding: Finding {
             number: 1,
             defect: harm.defect.clone(),

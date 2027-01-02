@@ -1048,10 +1048,11 @@ resolution each harm that the check finds still there. A claim that only repeats
 earlier one makes that one private when it answers such an item. A disagreement on
 a private defect is handed on as private.
 
-Only a reviewer that has to examine such an item reads it, and links its finding to
-it. A finding of anybody that names such an item, or lies in a file that the item
-names, is private too: nobody can tell whether it is about the same defect. Every
-other new claim is sorted by its own words.
+In a search only a reviewer that has to examine such an item reads it, and links its
+finding to it. A finding of any search or check that names such an item, or lies in a
+file that the item names, is private too: nobody can tell whether it is about the
+same defect. Every other new claim is sorted by its own words. What a lost review
+showed before it found the defect private is handed on as private.
 
 Another machine can't go on with such a review. It stops and names a record that
 it lacks, and never takes the review for one without findings. What the owner

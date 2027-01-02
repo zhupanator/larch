@@ -916,9 +916,26 @@ pub mod whole_epic_tests {
                 let head = git(own, &["rev-parse", "HEAD"]);
                 let mut answer = String::new();
                 for item in items(&text) {
+                    let own = text
+                        .split_once(&format!("\n## {item}. "))
+                        .map_or("", |it| it.1);
+                    let own = own.split("\n## ").next().unwrap_or_default();
+                    let shown = match evidence_of(own, &source) {
+                        it if it.starts_with("contract ") => [it.clone(), it.clone(), it],
+                        _ => [
+                            "run order twice: one was gone".to_owned(),
+                            "test keeps_both: both are there".to_owned(),
+                            format!("code {source}:1: nothing else keeps"),
+                        ],
+                    };
+                    let no_test = match &shown[0] {
+                        it if it.starts_with("contract ") => "no test: it is text\n",
+                        _ => "",
+                    };
+                    let [failed, case, nearby] = shown;
                     let _ = write!(
                         answer,
-                        "## {item}. fixed in {head}\nchange: it keeps both\nfailed: run order twice: one was gone\ncase 1: test keeps_both: both are there\nnearby: code {source}:1: nothing else keeps\nrecovery: none: nothing is written\nelsewhere: the other callers: none\n"
+                        "## {item}. fixed in {head}\nchange: it keeps both\nfailed: {failed}\ncase 1: {case}\nnearby: {nearby}\nrecovery: none: nothing is written\nelsewhere: the other callers: none\n{no_test}"
                     );
                 }
                 answer
@@ -1955,7 +1972,12 @@ pub mod whole_epic_tests {
                 .issues
                 .values()
                 .filter_map(|it| it.body.split_once(&by));
-            let is_told = all.any(|(_, why)| why.contains("line 1 of repair-"));
+            // Nobody knows who can read a group's epic, so its words stay on the machine.
+            let words = match kind {
+                ForgeKind::GitHub => "line 1 of repair-",
+                ForgeKind::GitLab => "stays on the machine of the review",
+            };
+            let is_told = all.any(|(_, why)| why.contains(words));
             assert!(is_told, "{cycle}: {:#?}", state.issues);
         }
         drop(state);

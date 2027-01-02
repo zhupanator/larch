@@ -779,7 +779,7 @@ struct Read {
 
 /// Whether `name`, an issue or a group's epic, is of the epic `subject` or of one of the
 /// `projects`. A group's epics are for who reads the group, and its projects lie within.
-fn is_within(name: &str, subject: &str, projects: &BTreeSet<&str>) -> bool {
+fn is_within(name: &str, subject: &str, projects: &BTreeSet<String>) -> bool {
     let Some((group, _)) = name.split_once('&') else {
         return project_of(name)
             .is_some_and(|name| projects.iter().any(|it| it.eq_ignore_ascii_case(name)));
@@ -933,6 +933,14 @@ impl Freeze<'_> {
                     .push(format!("unused --without {}", one.reference));
             }
         }
+        let landed = &read.look.landed;
+        let prs = self.table.steps.iter().flat_map(|it| &it.mr);
+        let prs = prs.chain(landed.landings.iter().map(|it| &it.pr));
+        let own_projects: BTreeSet<String> = (prs.filter_map(|it| project_of(it)))
+            .chain(known.iter().copied())
+            .chain(landed.targets.iter().map(|it| &*it.project))
+            .map(str::to_owned)
+            .collect();
         for name in names {
             let mut without = self.without.iter();
             if let Some(one) = without.find(|it| it.reference.eq_ignore_ascii_case(&name)) {
@@ -954,22 +962,21 @@ impl Freeze<'_> {
                 read.missing.push(missing(name, why));
                 continue;
             }
-            let is_hidden = !is_within(&name, &self.at.subject, &known)
-                && (is_group_epic(&name) || !readers.closed([&name]).await.is_empty());
-            let hidden = |reference| LeftOut {
-                reference,
-                why: "it is outside the epic's projects, and not everyone can read it".to_owned(),
-            };
+            if !is_within(&name, &self.at.subject, &own_projects)
+                && !readers.read_named(&name).await
+            {
+                read.left_out.push(LeftOut {
+                    reference: name,
+                    why: "it is outside the epic's projects, and the forge doesn't say that everyone can read it".to_owned(),
+                });
+                continue;
+            }
             if is_group_epic(&name) {
+                read.named += 1;
                 match forge.read_epic(&name).await {
-                    Ok(_) if is_hidden => {
-                        read.left_out.push(hidden(name));
-                        continue;
-                    }
                     Ok(view) => read.sources.push(of_epic(Role::Control, &name, &view)),
                     Err(error) => read.missing.push(missing(name, error.to_string())),
                 }
-                read.named += 1;
                 continue;
             }
             match forge.read_issue(&name).await {
@@ -980,7 +987,6 @@ impl Freeze<'_> {
                 {
                     read.left_out.push(is_pr(name));
                 }
-                Ok(_) if is_hidden => read.left_out.push(hidden(name)),
                 Ok(issue) => {
                     let role = if is_controlling_epic_title(&issue.title) {
                         Role::Control

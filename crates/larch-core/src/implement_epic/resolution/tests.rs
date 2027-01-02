@@ -1,7 +1,10 @@
 //! The ledger of an epic's resolution (#9568).
 #[cfg(test)]
 mod resolution_tests {
-    use super::super::{carrying::Owing, *};
+    use super::super::{
+        carrying::{Owing, found_late},
+        *,
+    };
     use crate::{
         implement_epic::{
             epic_check::Confirmed,
@@ -12,6 +15,7 @@ mod resolution_tests {
             checked::Verdict,
             ledger::Answer,
             left::Cause,
+            localizing::Audience,
             record::{read, write},
             remedies::{Judgment, Leaving, Note, Opinion, Plan},
             repairs::Due as Owed,
@@ -20,6 +24,43 @@ mod resolution_tests {
     };
 
     const APP: &str = "acme/app";
+
+    /// Everyone in `projects` can read all that the review was given.
+    const fn open_to(projects: &[String]) -> Audience<'_> {
+        Audience {
+            projects,
+            closed: &[],
+        }
+    }
+
+    /// What a check says is told to a project only where all can read what it was given.
+    #[test]
+    fn a_late_defect_is_told_by_who_can_read_its_sources() {
+        let harm = epic_harm("A", "the limit is 5");
+        let (one, two) = ([APP.to_owned()], [APP, "acme/web"].map(str::to_owned));
+        let closed = ["acme/app#4".to_owned()];
+        for (projects, closed, unworded) in [
+            (&one[..], &[][..], false),
+            (&one[..], &closed[..], true),
+            (&two[..], &[][..], true),
+        ] {
+            let audience = Audience { projects, closed };
+            let all = found_late(&harm, &["acme/app#9".to_owned()], audience);
+            assert_eq!(all.len(), 1);
+            assert_eq!(all[0].unworded, unworded);
+        }
+    }
+
+    fn epic_harm(name: &str, why: &str) -> crate::implement_epic::going_on::Harm {
+        crate::implement_epic::going_on::Harm {
+            defect: ItemId::new(name).expect("item"),
+            severity: Severity::Critical,
+            private: false,
+            findings: Vec::new(),
+            why: why.to_owned(),
+            older: false,
+        }
+    }
 
     fn open(name: &str) -> Open {
         let defect = ItemId::new(name).expect("item");
@@ -1051,7 +1092,8 @@ mod resolution_tests {
             for (done, private) in [(false, kept), (true, false)] {
                 let verdicts = [verdict(0, done), verdict(1, true)];
                 let given = (&verdicts[..], &[][..], &[][..]);
-                let events = owing.events(1, given, &[], (&run.state(), &[APP.to_owned()]));
+                let events =
+                    owing.events(1, given, &[], (&run.state(), open_to(&[APP.to_owned()])));
                 let events = events.expect("events");
                 let [Event::Checked { conditions, .. }] = &events[..] else {
                     panic!("{events:?}");
@@ -1107,12 +1149,17 @@ mod resolution_tests {
                 &[told("acme/web", "H")],
             ),
             &[told("acme/web", "R")],
-            (&run.state(), &projects),
+            (&run.state(), open_to(&projects)),
         );
         // What a checker saw go wrong is one, whatever the review left it as.
         let mut seen = verdicts;
         seen[1].why = "nobody can tell\nshown: the page is gone".to_owned();
-        let shown = owing.events(number, (&seen, &[], &[]), &[], (&run.state(), &projects));
+        let shown = owing.events(
+            number,
+            (&seen, &[], &[]),
+            &[],
+            (&run.state(), open_to(&projects)),
+        );
         let shown = shown.expect("events");
         let [Event::Checked { regressions, .. }] = &shown[..] else {
             panic!("{shown:?}");

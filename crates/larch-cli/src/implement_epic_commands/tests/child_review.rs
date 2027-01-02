@@ -16,11 +16,11 @@ pub mod child_review_tests {
         bindings::set_test_var,
         epic_snapshot::left_by,
         evidence_gate::TEST_DEMANDS,
-        readers::Readers,
+        readers::{Readers, reads_review},
         red_round,
         review_cli::sorting::UNCERTAIN_EXIT,
         review_first::{dispatch::NO_JOB, older_waiting},
-        round_files,
+        round_files, round_inputs,
     };
     use crate::review_engine_commands::confirming::told_in_private;
     use larch_core::{
@@ -1638,6 +1638,38 @@ pub mod child_review_tests {
         }
     }
 
+    /// Where nobody knows what the reviewers were given, or the project keeps its issues
+    /// to its members, the PR names the records alone.
+    #[test]
+    fn a_pr_shows_no_review_of_what_nobody_knows() {
+        for (kind, is_lost) in [
+            (ForgeKind::GitHub, true),
+            (ForgeKind::GitLab, true),
+            (ForgeKind::GitLab, false),
+        ] {
+            let (child, pr) = Child::on(kind).opened(TEXT);
+            if is_lost {
+                let list = child.step_dir().join("review-1/inputs/issues");
+                fs::remove_file(list).expect("the list");
+            } else {
+                let app = names(kind).app;
+                let mut state = child.looped.world.forge.state();
+                let settings = state.settings.get_mut(app).expect("project");
+                (settings.public_files, settings.public_items) = (true, false);
+                drop(state);
+            }
+            let table = child.run.table().expect("table");
+            let prs = [pr.clone()];
+            let shown = block_on(reads_review(
+                &*child.looped.world.forge,
+                &child.run,
+                (&table.steps[0], &prs),
+                &pr,
+            ));
+            assert_eq!(shown, Ok(false), "{kind:?}, {is_lost}");
+        }
+    }
+
     /// Nothing is posted on a PR that is another step's.
     #[test]
     fn a_review_takes_no_pr_of_another_step() {
@@ -1661,6 +1693,32 @@ pub mod child_review_tests {
             let why = why.expect_err("another's");
             assert!(why.contains("it is step s2's"), "{why}");
             assert_eq!(said(&child, &pr), "");
+        }
+    }
+
+    /// The review that another step began on a PR says whose it is, before its row does.
+    #[test]
+    fn a_review_takes_no_pr_that_another_step_reviews() {
+        for kind in KINDS {
+            let (child, pr) = Child::on(kind).opened(TEXT);
+            let steps = child.step_dir();
+            let other = steps.with_file_name("s2").join("review-1");
+            fs::create_dir_all(&other).expect("a folder");
+            fs::rename(
+                steps.join("review-1/inputs.json"),
+                other.join("inputs.json"),
+            )
+            .expect("its inputs");
+            let mut table = child.run.table().expect("table");
+            let mut step = table.steps[0].clone();
+            step.name = "s2".to_owned();
+            (step.mr, step.head) = (Vec::new(), Vec::new());
+            (table.steps[0].mr, table.steps[0].head) = (Vec::new(), Vec::new());
+            table.steps.push(step);
+            child.run.save_table(&table).expect("table");
+            let why = round_inputs::taken(&child.run, "s1", &pr).expect("read");
+            assert!(why.is_some_and(|it| it.contains("it is step s2's")));
+            assert_eq!(round_inputs::taken(&child.run, "s2", &pr), Ok(None));
         }
     }
 

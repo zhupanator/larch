@@ -6,12 +6,18 @@ mod epic_snapshot_tests {
     };
     use crate::{
         AuditIssue, AuditSnapshot, AuditSource, audit_snapshot_sha256, diagnose_audit_ledger,
-        implement_epic::landed::{How, Paths},
+        implement_epic::{
+            epic_check::left_harms,
+            landed::{How, Paths},
+            sorting::record::is_on,
+        },
         review_engine::{
+            checked::Verdict,
             ledger::{
                 At, Kind as Why, Ledger, Status, Violation,
                 tests::ledger_tests::{covered, each_line, excluded},
             },
+            left,
             position::{Answer as Reply, Refutation, View},
             record,
             repairs::{Due, Fix, Shown},
@@ -1238,14 +1244,17 @@ After the list.
         assert_eq!(gap.facts(), ["the interface run was not examined"]);
     }
 
-    #[test]
-    fn what_a_review_left_is_carried_by_name() {
-        let evidence = vec![Evidence {
+    fn by_a_test() -> Vec<Evidence> {
+        vec![Evidence {
             kind: EvidenceKind::Test,
             reference: "a test".to_owned(),
             shows: "it passes".to_owned(),
-        }];
-        let repair = |cause: Cause| LastRepair {
+        }]
+    }
+
+    fn repair(cause: Cause) -> LastRepair {
+        let evidence = by_a_test();
+        LastRepair {
             due: Due {
                 cause,
                 severity: Severity::Blocking,
@@ -1261,14 +1270,20 @@ After the list.
                 failed: Shown::By(evidence.clone()),
                 cases: vec![evidence.clone()],
                 nearby: Shown::By(evidence.clone()),
-                recovery: Shown::By(evidence.clone()),
+                recovery: Shown::By(evidence),
                 elsewhere: "nowhere".to_owned(),
                 no_test: None,
                 left: None,
             },
             reviewed: Vec::new(),
             changes: Vec::new(),
-        };
+        }
+    }
+
+    /// What is about the words of a PR, and what lies on such an item.
+    #[test]
+    fn a_repair_is_about_words_where_nothing_else_was_shown() {
+        let evidence = by_a_test();
         // What the author says of a repair doesn't make it one of the PR's words.
         let mut code = repair(Cause::Job("CI".to_owned()));
         code.fix.change = "the call, and the PR description too".to_owned();
@@ -1280,9 +1295,53 @@ After the list.
         };
         assert!(!of(code.clone()).is_about_words());
         code.due.failure = "the PR description is wrong".to_owned();
+        // Its repair was shown by a test.
+        assert!(!of(code.clone()).is_about_words());
+        let none = || Shown::Not {
+            why: "it is text".to_owned(),
+        };
+        (code.fix.failed, code.fix.nearby, code.fix.recovery) = (none(), none(), none());
+        code.fix.cases.clear();
         assert!(of(code.clone()).is_about_words());
         code.due.evidence.clone_from(&evidence);
-        assert!(!of(code).is_about_words());
+        assert!(!of(code.clone()).is_about_words());
+        // What lies in a file that it names or that its repair changed is on it.
+        let mut changed = code.clone();
+        changed.due.failure = "src/a.rs cuts it".to_owned();
+        changed.changes = vec![left::Touched {
+            change: left::Change {
+                pr: format!("{APP}#12"),
+                from: commit(1),
+                to: commit(2),
+                digest: Digest::of("it"),
+            },
+            paths: vec!["src/b.rs".to_owned()],
+            equivalent: false,
+        }];
+        let changed = of(changed);
+        for (at, said, is_it) in [
+            ("src/a.rs:4", "", true),
+            ("a~app@main/src/b.rs:4", "", true),
+            ("src/c.rs:4", "", false),
+            ("src/c.rs:4", "as s1.q3 tells", true),
+        ] {
+            assert_eq!(is_on(&changed, at, &[said]), is_it, "{at} {said}");
+        }
+        // A check that finds it unmet hands on what was shown too.
+        let verdict = Verdict {
+            cause: Cause::Item(ItemId::new("left-1").expect("an item")),
+            done: false,
+            why: "it is still wrong".to_owned(),
+        };
+        let mut carried = vec![of(code)];
+        let harms = left_harms(&carried, &[verdict]).expect("harms");
+        found_wrong(&mut carried, &harms).expect("marked");
+        assert!(matches!(carried[0].what, Handed::Open(_)));
+        assert!(!carried[0].is_about_words());
+    }
+
+    #[test]
+    fn what_a_review_left_is_carried_by_name() {
         let left = Left {
             place: Place {
                 unit: Unit::Child {

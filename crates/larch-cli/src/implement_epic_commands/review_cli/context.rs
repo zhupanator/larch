@@ -7,7 +7,7 @@
 //! with its machine, the next call reads them anew.
 
 use super::Files;
-use crate::implement_epic_commands::{Run, locks, read_file, round_files::names_in};
+use crate::implement_epic_commands::{Run, locks, read_file};
 use larch_core::{
     implement_epic::{
         forge::{Comment, FailureKind, Issue, RunForge},
@@ -39,26 +39,16 @@ pub async fn of_round(
     serde_json::from_str(&read_file(&path)?).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// The issues beside its own that the reviewers of `step` were given in any round.
-///
-/// # Errors
-/// A record of them that can't be read.
-pub fn others(run: &Run, step: &str) -> Result<Vec<String>, String> {
-    let dir = run.step_dir(step)?;
-    let mut all = Vec::new();
-    for name in names_in(&dir)? {
-        let own = name.strip_prefix("context-");
-        if own.and_then(|it| it.strip_suffix(".json")).is_none() {
-            continue;
-        }
-        let failed = |error| format!("{}: {error}", dir.join(&name).display());
-        let files: Files = serde_json::from_str(&read_file(&dir.join(&name))?).map_err(failed)?;
-        let lists = files.iter().filter(|(name, _)| name == "issues");
-        let lines = lists.flat_map(|(_, list)| list.lines());
-        let given = lines.filter_map(|it| it.strip_prefix("issue-")?.split_once(' '));
-        all.extend(given.map(|(_, reference)| reference.to_owned()));
-    }
-    Ok(all)
+/// The file that lists them.
+pub const ISSUES: &str = "issues";
+/// How the line of one that is staged begins there.
+const STAGED: &str = "issue-";
+
+/// The issues that `list`, a text of [`ISSUES`], says were staged.
+pub fn staged(list: &str) -> impl Iterator<Item = String> {
+    let lines = list.lines();
+    let given = lines.filter_map(|it| it.strip_prefix(STAGED)?.split_once(' '));
+    given.map(|(_, reference)| reference.to_owned())
 }
 
 async fn read(
@@ -108,8 +98,8 @@ async fn read(
         match entry {
             Ok(text) => {
                 staged += 1;
-                let _ = writeln!(list, "issue-{staged}.md {other}");
-                files.push((format!("issue-{staged}.md"), text));
+                let _ = writeln!(list, "{STAGED}{staged}.md {other}");
+                files.push((format!("{STAGED}{staged}.md"), text));
             }
             Err(why) => {
                 let _ = writeln!(list, "- {other}: {why}");
@@ -119,7 +109,7 @@ async fn read(
     if list.is_empty() {
         list.push_str("none\n");
     }
-    files.push(("issues".to_owned(), list));
+    files.push((ISSUES.to_owned(), list));
     Ok(files)
 }
 

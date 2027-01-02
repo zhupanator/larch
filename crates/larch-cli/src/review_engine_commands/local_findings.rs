@@ -293,7 +293,8 @@ pub fn past(rounds: &[Before<'_>]) -> Result<Vec<Past>, String> {
         }
         let checks = all.iter().filter_map(|it| it.verified.as_ref());
         let checks: Vec<&Verified> = checks.chain(&verified).collect();
-        fell_short::tell(&mut own, (&settlement, &claims), &known, &checks);
+        let told = (&checks[..], &held.discussion.closed[..]);
+        fell_short::tell(&mut own, (&settlement, &claims), &known, told);
         all.push(Past {
             settlement,
             claims,

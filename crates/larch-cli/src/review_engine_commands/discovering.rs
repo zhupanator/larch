@@ -116,7 +116,8 @@ fn on_private(snapshot: &Snapshot, answer: &Findings) -> Vec<StillFails> {
     let mut all = Vec::new();
     for item in (snapshot.gathered.carried.iter()).filter(|it| is_kept_private(&it.id)) {
         for (finding, one) in (1..).zip(&answer.findings) {
-            if is_on(item, one) {
+            let older = one.older.as_deref().unwrap_or_default();
+            if is_on(item, &one.at, &[&*one.title, &*one.text, older]) {
                 all.push(StillFails {
                     call: answer.call.clone(),
                     finding,

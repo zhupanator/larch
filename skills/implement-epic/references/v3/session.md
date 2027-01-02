@@ -173,7 +173,7 @@ evidence: <test|contract|code|run> <where>: <what it shows>
 ```
 
 - **`look`**: read the issues in its `maybe` lines. Name each one after `at`, and the one that is this defect after `same`. Leave `same` out when none is.
-- **`word`**: the review's words may tell what others may not read. Write the last three lines, for that project alone.
+- **`word`**: the review's words may tell what others may not read. Write the last three lines, for that project alone. In an epic of several projects `<where>` names the project's tree, or an issue or a PR of it: `acme~app@main/src/a.rs:12`.
 - **`failed`**: run the command without `--looked`.
 
 `judge children` names an open child that no step works, or a child whose status can't be set. Add it as a step. The review waits for that.

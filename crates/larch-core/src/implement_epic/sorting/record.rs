@@ -10,7 +10,7 @@
 use super::super::panel_answer::key_mark;
 use super::{Claim, Inventory, Raised, Route, Subject, Verdict, read_answer};
 use crate::implement_epic::{
-    epic_snapshot::{Carried, is_kept_private},
+    epic_snapshot::{Carried, Handed, is_kept_private},
     grand_review::private_item,
     inputs::{self, Inputs, digest},
     panel_pins::Cli,
@@ -24,7 +24,6 @@ use crate::{
         asking::severity as grade,
         claims,
         discussion::{Earlier, Sources},
-        evidence::Finding,
         localizing::{project_in, projects_in, stays_in},
         posted::is_sensitive,
         record::{RecordRef, write},
@@ -508,16 +507,30 @@ fn files(at: &str) -> impl Iterator<Item = String> {
     })
 }
 
-/// Whether `finding` is on `item`, as far as its words show: it names it, or lies in a
-/// file that the item names.
+/// Whether a finding `at` a place, of which `said` tells, is on `item`, as far as its
+/// words show: it names it, or lies in a file that the item names.
 #[must_use]
-pub fn is_on(item: &Carried, finding: &Finding) -> bool {
+pub fn is_on(item: &Carried, at: &str, said: &[&str]) -> bool {
     let facts = item.what.facts();
-    let own: BTreeSet<String> = facts.iter().flat_map(|it| files(it)).collect();
-    [&finding.title, &finding.at, &finding.text]
-        .iter()
-        .any(|it| it.contains(item.id.as_str()))
-        || files(&finding.at).any(|it| own.contains(&it))
+    let mut own: BTreeSet<String> = facts.iter().flat_map(|it| named_files(it)).collect();
+    if let Handed::Repair(repair) = &item.what {
+        own.extend(repair.changes.iter().flat_map(|it| it.paths.clone()));
+    }
+    at.contains(item.id.as_str())
+        || said.iter().any(|it| it.contains(item.id.as_str()))
+        || named_files(at).any(|it| own.contains(&it))
+}
+
+/// The files that `text` names, with a line or without, by their paths in a tree.
+fn named_files(text: &str) -> impl Iterator<Item = String> {
+    let words = text.split(|c: char| c.is_whitespace() || ",;`'\"()[]".contains(c));
+    words.filter_map(|word| {
+        let inside = project_in(word).and_then(|_| word.split_once('/'));
+        let path = inside.map_or(word, |(_, path)| path);
+        let path = path.split(':').next()?.trim_start_matches("./");
+        let path = path.trim_end_matches('.');
+        path.contains(['/', '.']).then(|| path.to_owned())
+    })
 }
 
 /// The serious older defects that the discussion settled on (#9565).

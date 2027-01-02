@@ -975,7 +975,7 @@ mod told_tests {
             &mut own,
             (&round.settlement, &round.inventory),
             known,
-            &[check],
+            (&[check], &[]),
         );
         own.remove(0).findings
     }
@@ -1002,6 +1002,14 @@ mod told_tests {
         let mut posted = of_check[0].clone();
         posted.findings = own;
         assert_eq!(posted.public(), of_check[0].public(), "no post changes");
+        // Where not everyone can read what the check was given, its words stay.
+        let mut own = of_check.clone();
+        let given = (&one.settlement, &one.inventory);
+        let closed = [format!("{APP}#4")];
+        tell(&mut own, given, &known, (&[&verified], &closed));
+        let said = why(&own[0].findings[0]);
+        assert_eq!(said.len(), 1);
+        assert!(!said[0].contains("an empty page"), "{said:?}");
 
         for name in ["b1.repair.R1-B005", "cycle-1.open.b1.repair.R1-B005"] {
             let mut two = Round::new(&next, &[APP], &["the tail", "other"]);

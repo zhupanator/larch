@@ -747,7 +747,7 @@ mod review_engine_settling_tests {
 
         // The settlement that the contest gave is the answers' too.
         let path = round.dir().join("settlement-2.json");
-        let mut other: Settlement = held.settlement.clone();
+        let mut other: Settlement = held.settlement;
         other.items[0].outcome = before.settlement.items[0].outcome.clone();
         fs::write(path, write(&other).expect("written")).expect("altered");
         assert!(round.again().is_err());

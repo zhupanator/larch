@@ -490,7 +490,7 @@ mod told_tests {
             |round, word| {
                 round.settlement.items[0]
                     .said
-                    .insert(0, said("epic-peer", &word))
+                    .insert(0, said("epic-peer", &word));
             },
             |round, word| round.settlement.items[0].said[0].verdict.changed = Some(word),
             |round, word| round.settlement.items[0].apart = Some(word),

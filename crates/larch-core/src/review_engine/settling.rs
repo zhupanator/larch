@@ -699,7 +699,6 @@ impl<'a> Table<'a> {
     /// What `voice` said in its separate verdict that is one defect: the claims of each
     /// by any one of them.
     fn alike(&self, voice: &Party) -> BTreeMap<&'a ClaimId, &'a ClaimId> {
-        let mut of: BTreeMap<&ClaimId, &ClaimId> = BTreeMap::new();
         fn head<'c>(
             of: &BTreeMap<&'c ClaimId, &'c ClaimId>,
             mut claim: &'c ClaimId,
@@ -709,6 +708,7 @@ impl<'a> Table<'a> {
             }
             claim
         }
+        let mut of: BTreeMap<&ClaimId, &ClaimId> = BTreeMap::new();
         let own = self.given.iter().filter(|it| it.voice == *voice);
         for same in own
             .filter(|it| it.verdicts.exchange() == 0)

@@ -838,7 +838,7 @@ pub enum Handed {
     /// says too little.
     Named(String),
     /// A last repair that nobody checked.
-    Repair(LastRepair),
+    Repair(Box<LastRepair>),
     Disagreement(left::Carried),
     /// A serious defect whose condition is not met.
     Open(Open),
@@ -1137,7 +1137,7 @@ pub fn carried_from(left: &Left) -> Result<Vec<Carried>, String> {
             Cause::Item(item) => item.to_string(),
             cause => cause.to_string(),
         };
-        add("repair", &name, Handed::Repair(repair.clone()))?;
+        add("repair", &name, Handed::Repair(Box::new(repair.clone())))?;
     }
     // One that was left is settled, and what both said last stays in the record. One that
     // is repaired, since a voice maintained that it is severe, is looked at again.

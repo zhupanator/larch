@@ -526,7 +526,7 @@ mod review_engine_settling_tests {
                     .split(' ')
                     .filter(|it| !it.is_empty());
                 let same = same.map(|it| {
-                    let (one, other) = it.split_once('=').expect("a pair");
+                    let (one, other) = it.split_once('~').expect("a pair");
                     format!("B00{one} | SAME | B00{other} | one cause\n")
                 });
                 Some(words.chain(same).collect())
@@ -542,10 +542,10 @@ mod review_engine_settling_tests {
                 })
                 .collect::<Vec<_>>()
         };
-        assert_eq!(groups(["2=1", "2=1"]), ["B001+B002", "B003", "B004"]);
-        assert_eq!(groups(["2=1", ""]), ["B001", "B002", "B003", "B004"]);
-        assert_eq!(groups(["2=1 3=2", "3=1 2=3"]), ["B001+B002+B003", "B004"]);
-        assert_eq!(groups(["2=1 3=2", "3=1"]), ["B001+B003", "B002", "B004"]);
+        assert_eq!(groups(["2~1", "2~1"]), ["B001+B002", "B003", "B004"]);
+        assert_eq!(groups(["2~1", ""]), ["B001", "B002", "B003", "B004"]);
+        assert_eq!(groups(["2~1 3~2", "3~1 2~3"]), ["B001+B002+B003", "B004"]);
+        assert_eq!(groups(["2~1 3~2", "3~1"]), ["B001+B003", "B002", "B004"]);
     }
 
     /// One answer stands for all claims of one defect, and the discussion asks it once.
@@ -787,7 +787,8 @@ mod review_engine_settling_tests {
             assert_eq!(played.asked.len(), 2, "{words:?}");
             let (claims, settlement) = settled(&inventory, &played);
             assert_eq!(settlement.items.len(), usize::from(side == Side::Repair));
-            assert!(claims.routed().expect("settled").file.is_empty());
+            let filed = claims.routed().expect("settled").file.len();
+            assert_eq!(filed, 0);
             let told = smaller_beside(&claims).expect("settled");
             assert_eq!(told.len(), named, "{words:?}: {told:?}");
         }

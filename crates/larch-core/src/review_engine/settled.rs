@@ -13,7 +13,7 @@ use super::{
     verdict::{Verdict, Verdicts},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt::Write as _};
 
 /// A round's settled items: those to repair, and those on which the voices ended apart.
 /// What both leave or file is in the [`Inventory`] alone.
@@ -67,11 +67,11 @@ impl Counts {
             let gave: Vec<String> = (self.gave_way.iter())
                 .map(|(who, times)| format!("{who} {times}"))
                 .collect();
-            text += &format!(", gave way: {}", gave.join(", "));
+            let _ = write!(text, ", gave way: {}", gave.join(", "));
         }
-        text += &format!(", {} left open", self.apart);
+        let _ = write!(text, ", {} left open", self.apart);
         if self.alone > 0 {
-            text += &format!(", {} answered by one voice alone", self.alone);
+            let _ = write!(text, ", {} answered by one voice alone", self.alone);
         }
         text
     }

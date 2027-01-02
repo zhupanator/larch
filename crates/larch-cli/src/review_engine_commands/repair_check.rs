@@ -12,7 +12,7 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         checked::{Checked, read_answer},
-        confirmed::{Demands, split},
+        confirmed::{Demands, own},
         conversation::{ATTEMPTS, Launched, RunsOn},
         material::{Material, Origin, PrChange, Push, files, revisions},
         record::RecordRef,
@@ -97,11 +97,8 @@ pub fn check(asked: &Asked<'_>, launch: &mut Launcher<'_>) -> Result<Ended<Check
             },
             read: &|reply| {
                 let repairs = (asked.material.repairs, asked.repairs);
-                // Only who was asked for more can have added it.
-                let own = asked.demands.and_then(|_| split(&reply.answer));
-                let own = own.map(|(own, _)| own);
-                let own = own.as_ref().unwrap_or(&reply.answer);
-                read_answer(&reply.of.call, repairs, &revisions, own)
+                let own = own(asked.demands, &reply.answer);
+                read_answer(&reply.of.call, repairs, &revisions, &own)
             },
             lost: asked.lost,
             holds: asked.holds,

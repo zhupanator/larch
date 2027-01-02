@@ -365,9 +365,9 @@ fn unread(round: u8, of: &Round) -> Result<Option<Next>, String> {
     if claims.sorting == Sorting::Pending {
         return Ok(Some(Next::Settle { round }));
     }
-    let open = match &of.settlement {
-        None => !claims.claims.is_empty(),
-        Some(settlement) => of.contest.is_some() != settlement.contest.is_some(),
-    };
+    let open = of.settlement.as_ref().map_or_else(
+        || !claims.claims.is_empty(),
+        |it| of.contest.is_some() != it.contest.is_some(),
+    );
     Ok(open.then_some(Next::Settle { round }))
 }

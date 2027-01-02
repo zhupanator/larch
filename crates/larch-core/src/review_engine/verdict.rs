@@ -145,10 +145,10 @@ impl Record for Verdicts {
     }
 
     fn check(&self) -> Result<(), String> {
-        self.call.check()?;
         if !matches!(self.call.duty, Duty::Position | Duty::Discuss) || self.exchange() > CONTEST {
             return Err(format!("{} gives no verdict", self.call));
         }
+        self.call.check()?;
         let place = &self.call.place;
         if !self.claims.is_of::<Inventory>(place) {
             return Err("the verdicts are on no inventory of their round".to_owned());
@@ -192,6 +192,51 @@ fn word<T: Copy>(all: &[T], name: impl Fn(T) -> &'static str, said: &str) -> Opt
     let said = said.trim().trim_matches(['`', '*']);
     let is = |it: &&T| name(**it).eq_ignore_ascii_case(said);
     all.iter().find(is).copied()
+}
+
+/// The verdict that `cells` give on `claim`, whose voice took the side `last` before.
+fn verdict(claim: ClaimId, last: Option<Side>, cells: &[&str]) -> Result<Verdict, String> {
+    let (side, grade, why) = match cells {
+        [side, grade, why] => (
+            word(&Side::ALL, Side::word, side),
+            word(&Grade::ALL, Grade::word, grade),
+            *why,
+        ),
+        _ => (None, None, ""),
+    };
+    let (Some(side), Some(grade)) = (side, grade) else {
+        return Err(format!(
+            "{claim}: after its name come `repair`, `leave` or `file`, then `severe`, `moderate` or `slight`, then the reason, with ` | ` between them"
+        ));
+    };
+    // In an exchange it says first whether its side is what it was.
+    let (stays, why) = match last {
+        None => (None, why),
+        Some(_) => match why.split_once('|') {
+            Some((stand, why)) => (Some(stand.trim()), why.trim()),
+            None => (Some(""), why),
+        },
+    };
+    let changed = stays
+        .and_then(|it| it.strip_prefix("changed:"))
+        .map(|it| it.trim().to_owned());
+    if stays.is_some_and(|it| it != "stays") && changed.is_none() {
+        return Err(format!(
+            "{claim}: after the grade comes `stays`, or `changed: <the fact, with its file and line>`, then ` | ` and the reason"
+        ));
+    }
+    if last.is_some_and(|it| it != side) != changed.is_some() {
+        return Err(format!(
+            "{claim}: it says `stays` with another side than your last one, or `changed:` with the same. A change of side needs `changed: <the fact that caused it, with its file and line>`"
+        ));
+    }
+    Ok(Verdict {
+        claim,
+        side,
+        grade,
+        why: why.to_owned(),
+        changed,
+    })
 }
 
 /// Read `answer`: a line for every claim asked about, and those on duplicates.
@@ -247,59 +292,24 @@ pub fn read_answer(form: &Form<'_>, answer: &str) -> Result<Lines, Fault> {
             faults.push(format!("{claim} isn't asked about"));
             continue;
         };
-        let (side, grade, why) = match &cells[..] {
-            [side, grade, why] => (
-                word(&Side::ALL, Side::word, side),
-                word(&Grade::ALL, Grade::word, grade),
-                *why,
-            ),
-            _ => (None, None, ""),
+        let read = match verdict(claim, *last, &cells) {
+            Ok(read) => read,
+            Err(why) => {
+                faults.push(why);
+                continue;
+            }
         };
-        let (Some(side), Some(grade)) = (side, grade) else {
-            faults.push(format!(
-                "{claim}: after its name come `repair`, `leave` or `file`, then `severe`, `moderate` or `slight`, then the reason, with ` | ` between them"
-            ));
-            continue;
-        };
-        // In an exchange it says first whether its side is what it was.
-        let (stays, why) = match last {
-            None => (None, why),
-            Some(_) => match why.split_once('|') {
-                Some((stand, why)) => (Some(stand.trim()), why.trim()),
-                None => (Some(""), why),
-            },
-        };
-        let changed = stays
-            .and_then(|it| it.strip_prefix("changed:"))
-            .map(|it| it.trim().to_owned());
-        if stays.is_some_and(|it| it != "stays") && changed.is_none() {
-            faults.push(format!(
-                "{claim}: after the grade comes `stays`, or `changed: <the fact, with its file and line>`, then ` | ` and the reason"
-            ));
-            continue;
-        }
-        if last.is_some_and(|it| it != side) != changed.is_some() {
-            faults.push(format!(
-                "{claim}: it says `stays` with another side than your last one, or `changed:` with the same. A change of side needs `changed: <the fact that caused it, with its file and line>`"
-            ));
-            continue;
-        }
-        for text in std::iter::once(why).chain(changed.as_deref()) {
-            if !(form.shows)(text).map_err(Fault::of_content)? && !unshown.contains(&claim) {
+        let Verdict { claim, .. } = &read;
+        for text in std::iter::once(&read.why).chain(&read.changed) {
+            if !(form.shows)(text).map_err(Fault::of_content)? && !unshown.contains(claim) {
                 unshown.push(claim.clone());
             }
         }
-        if items.iter().any(|it| it.claim == claim) {
+        if items.iter().any(|it| it.claim == *claim) {
             faults.push(format!("{claim} has two verdicts"));
             continue;
         }
-        items.push(Verdict {
-            claim,
-            side,
-            grade,
-            why: why.to_owned(),
-            changed,
-        });
+        items.push(read);
     }
     let missing = form.asked.iter().map(|(claim, _)| claim);
     let missing = missing.filter(|it| items.iter().all(|one| one.claim != **it));

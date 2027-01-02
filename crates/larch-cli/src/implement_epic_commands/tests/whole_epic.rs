@@ -1323,7 +1323,8 @@ pub mod whole_epic_tests {
         let known = plot.finds.iter().find(|it| title.contains(it.title));
         let known = known.unwrap_or_else(|| panic!("{claim}"));
         // What the PR says of itself is at fault, and not the code.
-        text_of(title).map_or_else(
+        let file = text_of(title).map(|it| it.replace("description", "pr-1.md"));
+        file.map_or_else(
             || format!("B{number} | {}", known.judged),
             |file| format!("B{number} | repair | moderate | {file}:1 says what isn't so"),
         )
@@ -1884,23 +1885,20 @@ pub mod whole_epic_tests {
         a_finding_of_each_level(ForgeKind::GitLab);
     }
 
-    /// Two projects, three critical findings in the first round and one in the second
-    /// cycle (#10655). The epic is searched twice. The third cycle repairs what the check
-    /// before it left, and what that saw beside the repairs and is ultra-serious. Two
-    /// harms are left after it: one of the library, and one on both sides. Each has its
-    /// remedy.
-    fn every_cycle_finds_something(kind: ForgeKind, remedies: [&'static str; 2]) {
-        const SMALLER: [&str; 3] = [
-            "The log is long",
-            "The color hardly matters",
-            "The name is odd",
-        ];
-        let n = names(kind);
+    /// What the check before the last cycle sees beside the repairs, and nobody repairs.
+    const SMALLER: [&str; 3] = [
+        "The log is long",
+        "The color hardly matters",
+        "The name is odd",
+    ];
+
+    /// What goes wrong in [`every_cycle_finds_something`].
+    fn of_every_cycle(remedies: [&'static str; 2]) -> Plot {
         let beside = |title, reach| Find {
             reach,
             ..found("@repairs-2", title, "lib/shop.ex:1")
         };
-        let plot = Plot {
+        Plot {
             finds: vec![
                 found("1-1", "Every order is lost", "lib/s1.ex:1"),
                 found("1-1", "Every orderly page is lost", "lib/shop.ex:2"),
@@ -1923,7 +1921,17 @@ pub mod whole_epic_tests {
             fails: vec!["@repairs-2", "@repairs-3"],
             remedies: vec![("the library", remedies[0]), ("both sides", remedies[1])],
             ..Plot::default()
-        };
+        }
+    }
+
+    /// Two projects, three critical findings in the first round and one in the second
+    /// cycle (#10655). The epic is searched twice. The third cycle repairs what the check
+    /// before it left, and what that saw beside the repairs and is ultra-serious. Two
+    /// harms are left after it: one of the library, and one on both sides. Each has its
+    /// remedy.
+    fn every_cycle_finds_something(kind: ForgeKind, remedies: [&'static str; 2]) {
+        let n = names(kind);
+        let plot = of_every_cycle(remedies);
         let steps = [("s1", n.app, ""), ("s2", n.lib, "s1")];
         let (whole, calls) = at_its_end(kind, &steps, plot);
         // The next child is told why the last repair wasn't enough (#10649), and so is

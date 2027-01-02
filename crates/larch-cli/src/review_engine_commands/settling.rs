@@ -121,7 +121,8 @@ impl Held {
         };
         let mut text = format!("settled {}", self.settlement.counts.line());
         if !calls.is_empty() {
-            text += &format!(", {}", tally(calls));
+            text.push_str(", ");
+            text.push_str(&tally(calls));
         }
         text
     }
@@ -377,6 +378,22 @@ fn silent(asked: &Asked<'_>, ask: &Ask) -> Result<Option<Vec<Missed>>, String> {
 /// The answers of a settled round, and what they come to.
 type Talked = (Vec<Given>, Box<Done>);
 
+/// Why neither voice of `plan` answered `ask`.
+fn failures(asked: &Asked<'_>, plan: &Plan, ask: &Ask) -> Result<Vec<Missed>, String> {
+    let mut all = Vec::new();
+    for voice in &plan.voices {
+        let own = Ask {
+            voice: voice.clone(),
+            ..ask.clone()
+        };
+        let (dir, calls) = calls(asked, &own)?;
+        for call in &calls {
+            all.extend(missed(&dir, call)?);
+        }
+    }
+    Ok(all)
+}
+
 /// Have both voices asked until nothing is open, or say what holds that.
 fn talk(
     asked: &Asked<'_>,
@@ -432,20 +449,7 @@ fn talk(
         };
         let due = match table.next()? {
             Next::Settled(done) => return Ok(Ok((given, done))),
-            Next::Nobody(ask) => {
-                let mut all = Vec::new();
-                for voice in &plan.voices {
-                    let own = Ask {
-                        voice: voice.clone(),
-                        ..ask.clone()
-                    };
-                    let (dir, calls) = calls(asked, &own)?;
-                    for call in &calls {
-                        all.extend(missed(&dir, call)?);
-                    }
-                }
-                return Ok(Err(Settled::Nobody(all)));
-            }
+            Next::Nobody(ask) => return Ok(Err(Settled::Nobody(failures(asked, plan, &ask)?))),
             Next::Ask(due) => due,
         };
         let mut batch = Vec::new();

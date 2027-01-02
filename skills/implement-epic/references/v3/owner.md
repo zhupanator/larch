@@ -63,9 +63,9 @@ Its `ARCHITECTURAL_INVARIANTS.md` and `ARCHITECTURAL_GUIDELINES.md`, if any, bin
 
 ## The review
 
-Reviewers that are independent of you search your change. Two engineers then settle each claim, first apart and then in a discussion, and what has to be repaired comes to you as one list. The `review` lines of a request give its name, the `evidence` with the question and the form of the answer, and the command that `accepts` the answer. Answer from that file, with that command, unchanged.
+Reviewers that are independent of you search your change. Two engineers then settle each claim, and what has to be repaired comes to you as one list. The `review` lines of a request give its name, the `evidence` with the question and the form of the answer, and the command that `accepts` the answer. Answer from that file, with that command, unchanged.
 
-- **A settled item can be wrong.** You have no vote, but you can contest it once, before you repair anything: when a fact that the discussion didn't have decides it, such as a contract, a test or the line that makes the case impossible. The request has the form. The two engineers test the fact once, and that is final. That a repair is hard is no fact. Everything else you repair, in one push.
+- **A settled item can be wrong.** You have no vote, but you can contest it once, before you repair anything: when a fact that the discussion didn't have decides it: a contract, a test or the line that makes the case impossible. The engineers then test that fact once. Repair everything else in one push.
 - **For a repair** push first, then answer. It is refused while the red run before runs. Where the repository demands a check before a push, answer at the commit, beside that check, and push when it passed. The reviewer checks what you repaired and all you changed since.
 - **`{{step_dir}}/private-<finding>.md`** is a finding whose issue calls it private. Repair it. In commits, the PR, issues and hand-backs say only that you repaired that finding, nothing of what it was, its cause or its tests.
 

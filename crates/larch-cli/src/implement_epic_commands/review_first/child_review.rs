@@ -27,7 +27,7 @@ use crate::{
         driving::{Ledger, Out, Retries, counting, keep, text},
         keeping::DESCRIBED,
         repair_check::{self, since},
-        searching::{Searched, lines as ended, together},
+        searching::{Searched, lines as ended, nobody, together},
         settling::{self, Settled, Trees},
     },
 };
@@ -38,7 +38,7 @@ use larch_core::{
         call::{CallId, Duty},
         claims::{Inventory, Sorting},
         confirmed::{Confirmed, Demands},
-        conversation::{ATTEMPTS, Launched, Missed, RunsOn},
+        conversation::{ATTEMPTS, Launched, RunsOn},
         left::Gaps,
         material::{Material as CheckMaterial, PrChange, returned},
         panel::{Level, Reviewer, Right},
@@ -651,14 +651,6 @@ impl Round<'_> {
 
 fn whole() -> Result<Assignment, String> {
     Assignment::new(WHOLE)
-}
-
-/// Why nobody of `missed` answered.
-fn nobody(missed: &[Missed]) -> String {
-    let each = missed
-        .iter()
-        .map(|it| format!("{}: {}", it.call.reviewer, it.why));
-    each.collect::<Vec<_>>().join("; ")
 }
 
 /// The answer, or where its lack leaves the review.

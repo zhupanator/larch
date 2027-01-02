@@ -14,7 +14,6 @@ use super::{
     steps::{kind_form, note_once, read_worker_file, settle_files, step_of},
 };
 use clap::{Args, Subcommand};
-use larch_core::HeldFile;
 pub(super) use larch_core::implement_epic::read_optional;
 use larch_core::implement_epic::{
     checks,
@@ -324,18 +323,16 @@ pub(super) async fn red_of_repair(
     };
     let path = dir.join("reading.lock");
     let failed = |error| format!("{}: {error}", path.display());
-    let mut file = File::create(&path).map_err(failed)?;
-    let _held = loop {
-        match HeldFile::try_lock(file) {
-            Ok(held) => break held,
-            Err((again, TryLockError::WouldBlock)) => file = again,
-            Err((_, TryLockError::Error(error))) => return Err(failed(error)),
+    let file = File::create(&path).map_err(failed)?;
+    while let Err(error) = file.try_lock() {
+        if let TryLockError::Error(error) = error {
+            return Err(failed(error));
         }
         if !wait().await {
             let line = "open: another call for this repair still reads".to_owned();
             return Ok(Outcome::with_code(vec![line], OPEN));
         }
-    };
+    }
     let end = pace.now() + READ_SECONDS;
     let round = round_for((forge, pace), dir, target, end).await?;
     loop {

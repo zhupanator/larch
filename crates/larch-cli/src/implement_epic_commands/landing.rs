@@ -1151,6 +1151,8 @@ const QUEUED: &str = " is queued at ";
 const UNWATCHED: &str = "its landing ends";
 /// How a line begins that says what a hold could no longer stop.
 pub(super) const TOO_LATE: &str = "too-late ";
+/// What such a line says of a PR that isn't known to be out of the merge queue.
+pub(super) const MAY_BE_QUEUED: &str = "but it may still be in the forge's merge queue: ";
 const CHANGE_UNREAD: &str = "its change can't be read: ";
 const UNREAD_AGAIN: &str = " can't be read again before its merge: ";
 const REVIEW_UNREAD: &str = "its review unread: ";
@@ -1224,7 +1226,7 @@ impl Lander<'_> {
             commit: commit.to_owned(),
         };
         self.log("merged", &merged.to_string())?;
-        self.is_out_of_queue(pr)?;
+        self.take_back(pr);
         // The last look before it was sent found no hold.
         let hold = self.run.table().and_then(|table| {
             let now = table.get(&self.row.name).unwrap_or(self.row);
@@ -1236,11 +1238,18 @@ impl Lander<'_> {
         })
     }
 
-    /// Nothing that was said of the queue and `pr` holds any more.
-    fn is_out_of_queue(&mut self, pr: &str) -> Result<(), String> {
+    /// That `pr` may be in the queue holds no longer. What it was is on record: the hand-back's
+    /// file stops no landing.
+    fn take_back(&mut self, pr: &str) {
         let about = format!("{TOO_LATE}{pr}: ");
-        self.late.retain(|line| !line.starts_with(&about));
-        super::deciding_alone::tell_of(self.run, &about, None)
+        self.forget(&about);
+        if let Err(why) = super::deciding_alone::take_back(self.run, &about, MAY_BE_QUEUED) {
+            let _ = self.log("note", &one_line(&why));
+        }
+    }
+
+    fn forget(&mut self, about: &str) {
+        (self.late).retain(|line| !(line.starts_with(about) && line.contains(MAY_BE_QUEUED)));
     }
 
     /// What a hold could no longer stop, in one line for each PR.
@@ -1645,12 +1654,12 @@ impl Lander<'_> {
             {
                 self.sent_known()?;
             }
-            self.is_out_of_queue(pr)?;
+            self.take_back(pr);
             return Ok(true);
         };
-        self.too_late(&format!(
-            "{pr}: {why}, but it may still be in the forge's merge queue: {failure}"
-        ))?;
+        // The newest reason stands.
+        self.forget(&format!("{TOO_LATE}{pr}: "));
+        self.too_late(&format!("{pr}: {why}, {MAY_BE_QUEUED}{failure}"))?;
         Ok(false)
     }
 
@@ -1767,8 +1776,14 @@ impl Lander<'_> {
         write_atomic(&path, &sent.line())
     }
 
-    fn sent_known(&self) -> Result<(), String> {
-        super::ledger::remove_file(&self.sent_file()?)
+    fn sent_known(&mut self) -> Result<(), String> {
+        let path = self.sent_file()?;
+        let sent = larch_core::implement_epic::read_optional(&path)?;
+        super::ledger::remove_file(&path)?;
+        if let Some(sent) = sent.and_then(|text| SentMerge::parse(&text)) {
+            self.take_back(&sent.pr);
+        }
+        Ok(())
     }
 
     /// The merge an earlier landing sent for `pr` and never learned the
@@ -3188,23 +3203,10 @@ async fn land_held(
     pre: Before,
 ) -> Result<Vec<String>, String> {
     let name = step.name.clone();
-    let table = run.table()?;
-    let now = table.get(&name).cloned();
-    if now.as_ref().is_none_or(|now| !unmoved(now, row)) {
-        return Ok(vec![
-            Landing::Blocked("the step changed".to_owned()).line(&name),
-        ]);
-    }
     // Protocol 2 checks what the step waits for again under the lock: a
     // blocker can be added, or taken back, while the landing waited. Under a hold it still
     // settles what was sent before, and no pass on an open PR goes on.
-    let look = held(run, row);
-    if let Ok(Some(why)) = &look
-        && !holding::is_held(why)
-    {
-        let why = why.clone();
-        return Ok(vec![Landing::Blocked(why).line(&name)]);
-    }
+    let early = held(run, row).map(|why| why.filter(|why| !holding::is_held(why)));
     let mut lander = Lander {
         forge,
         pace,
@@ -3225,8 +3227,8 @@ async fn land_held(
     };
     // A stop signal after the take ends the landing, and the lock is let go, but not before
     // a lift under way has restored its settings. Every error ends in one place.
-    let ended = if let Err(why) = look {
-        Err(why)
+    let ended = if let Some(why) = early.transpose() {
+        why.map(|why| (Some(Landing::Blocked(why)), Vec::new(), false))
     } else {
         let mut landing = std::pin::pin!(lander.land_each(project));
         tokio::select! {
@@ -3254,7 +3256,11 @@ async fn land_held(
     } else {
         Landing::AlreadyMerged
     });
+    // Told here too: an attempt that can't be saved has no result.
     let late = lander.take_late();
+    for (pr, what) in &late {
+        let _ = super::deciding_alone::tell_of(run, pr, Some(what));
+    }
     let mut lines = lander.red;
     lines.extend(lander.approvals);
     lines.extend(late.into_iter().map(|(pr, what)| pr + &what));

@@ -9,8 +9,8 @@ use super::{
     checkpoint::under_way,
     deciding_alone::tell_of,
     landing::{
-        MERGE_SENT, PR_UNREAD, TOO_LATE, landed_lines, may_not_merge, note_lifts, proven_landed,
-        reviewed_gate, unchanged_since_asked, unstarted,
+        MAY_BE_QUEUED, MERGE_SENT, PR_UNREAD, TOO_LATE, landed_lines, may_not_merge, note_lifts,
+        proven_landed, reviewed_gate, unchanged_since_asked, unstarted,
     },
     locks::lock_dir,
     recording::modified,
@@ -514,9 +514,7 @@ pub(super) fn leave_held(run: &Run, table: &StateTable, step: &Step) -> Result<(
     let told = match &left {
         Ok(Queued::Out | Queued::TakenOut) => None,
         Ok(Queued::Merged) => Some(format!("{why}, but it had merged")),
-        Err(failure) => Some(format!(
-            "{why}, but it may still be in the forge's merge queue: {failure}"
-        )),
+        Err(failure) => Some(format!("{why}, {MAY_BE_QUEUED}{failure}")),
     };
     // One line for each PR: the newest.
     tell_of(run, &format!("{TOO_LATE}{pr}: "), told.as_deref())?;
@@ -528,21 +526,26 @@ pub(super) fn leave_held(run: &Run, table: &StateTable, step: &Step) -> Result<(
     Ok(())
 }
 
-/// Take `pr` out of the merge queue, unless it is out of it. That is first: no other read
-/// that fails keeps it there.
+/// Take `pr` out of the merge queue, unless it is out of it, merged or closed. Where the
+/// queue is known to have it, no other read that fails keeps it there.
 async fn taken_out(forge: &dyn RunForge, pr: &str) -> Result<Queued, Failure> {
-    let was_in = forge.queued(pr).await != Ok(false);
-    let left = if was_in {
-        leave_queue(forge, pr).await
-    } else {
-        Ok(())
+    let state = async || forge.read_change(pr).await.map(|change| change.state);
+    let was_in = forge.queued(pr).await;
+    let left = match &was_in {
+        Ok(false) => Ok(()),
+        Ok(true) => leave_queue(forge, pr).await,
+        // Without that, only an open one is asked to leave.
+        Err(failure) => match state().await {
+            Ok(ChangeState::Open) => leave_queue(forge, pr).await,
+            Ok(_) => Ok(()),
+            Err(_) => return Err(failure.clone()),
+        },
     };
     // The queue can have merged it first. It is out then too, and so is a closed one.
-    let state = forge.read_change(pr).await.map(|change| change.state);
-    match (left, state) {
+    match (left, state().await) {
         (_, Ok(ChangeState::Merged)) => Ok(Queued::Merged),
         (Err(failure), Ok(ChangeState::Open) | Err(_)) | (Ok(()), Err(failure)) => Err(failure),
-        _ if was_in => Ok(Queued::TakenOut),
+        _ if was_in == Ok(true) => Ok(Queued::TakenOut),
         _ => Ok(Queued::Out),
     }
 }

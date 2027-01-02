@@ -460,7 +460,9 @@ mod holds_landing_tests {
     fn a_pr_that_is_out_at_last_is_not_told() {
         for kind in KINDS {
             let (world, pr, dir) = queued(kind);
-            let before = format!("too-late {pr}: it is held, but it may still be there\n");
+            let before = format!(
+                "too-late {pr}: it is held, but it may still be in the forge's merge queue: x\n"
+            );
             world.run.write("alone", &before).expect("told before");
             let (run, forge) = (world.run.clone(), world.forge.clone());
             at(&world, ("merge", 0), move || {
@@ -747,6 +749,59 @@ mod holds_landing_tests {
                     known
                 );
             }
+        }
+    }
+
+    /// A landing that ends before its first PR, since its step changed while it waited for the
+    /// lock, takes out what others put in the queue too.
+    #[test]
+    fn a_landing_that_never_began_leaves_no_pr_in_the_queue() {
+        for kind in KINDS {
+            let (world, pr, _) = queued(kind);
+            world.forge.state().queued.insert(pr.clone());
+            let run = world.run.clone();
+            at(&world, ("read_change", 0), move || {
+                let mut table = run.table().expect("table");
+                table.steps[0].state = StepState::Doing;
+                run.save_table(&table).expect("table");
+            });
+            let lines = landed(&world);
+            let last = lines.last().expect("a line");
+            assert!(last.ends_with("the step changed"), "{lines:?}");
+            assert!(!world.forge.state().queued.contains(&pr), "{lines:?}");
+        }
+    }
+
+    /// The session asks for nothing of a PR that has merged, and a later landing keeps what
+    /// was told of that merge.
+    #[test]
+    fn a_merged_pr_is_not_asked_to_leave() {
+        for kind in KINDS {
+            let (world, pr, dir) = queued(kind);
+            let file = world.run.step_dir("s1").expect("dir").join(MERGE_SENT);
+            let mut state = world.forge.state();
+            let change = state.changes.get_mut(&pr).expect("pr");
+            change.state = ChangeState::Merged;
+            change.merge_commit = Some("c".repeat(40));
+            let head = change.head.clone();
+            let unread = Failure::new(FailureKind::Other, "no answer");
+            state.refusals.insert("queued".to_owned(), [unread].into());
+            drop(state);
+            fs::write(&file, format!("{pr}\t{head}\t{head}\tqueued\t5\n")).expect("sent");
+            Hold::Word.begin(&world.run, &dir);
+            let table = world.run.table().expect("table");
+            leave_held(&world.run, &table, table.get("s1").expect("step")).expect("looked");
+            let calls = world.forge.state().calls.clone();
+            assert!(
+                !calls.iter().any(|it| it.starts_with("dequeue")),
+                "{calls:?}"
+            );
+            let before = told(&world);
+            assert!(before.contains("but it had merged"), "{before}");
+            Hold::Word.end(&world, &dir);
+            let lines = landed(&world);
+            assert_eq!(lines.last().map(String::as_str), Some("already-merged s1"));
+            assert_eq!(told(&world), before);
         }
     }
 

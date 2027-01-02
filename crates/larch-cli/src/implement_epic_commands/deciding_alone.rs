@@ -180,6 +180,19 @@ pub(super) fn tell_of(run: &Run, about: &str, told: Option<&str>) -> Result<(), 
     run.write(ALONE, &now)
 }
 
+/// Take back what was said that begins with `about` and has `saying` in it.
+pub(super) fn take_back(run: &Run, about: &str, saying: &str) -> Result<(), String> {
+    let before = run.read_kept(ALONE)?;
+    let stands = |line: &&str| !(line.starts_with(about) && line.contains(saying));
+    let now: String = (before.lines().filter(stands))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    if now == before {
+        return Ok(());
+    }
+    run.write(ALONE, &now)
+}
+
 /// What was decided or given up of no step, by this loop's sessions.
 fn of_no_step(run: &Run) -> Result<String, String> {
     loop_of(run).map_or_else(

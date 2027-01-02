@@ -52,6 +52,24 @@ pub const ISSUES: &str = "issues";
 /// [neighbour](neighbours).
 const STAGED: &str = "issue-";
 const NEIGHBOUR: &str = "neighbour-";
+/// How the line of the step's own begins in a child's round.
+const OWN: &str = "issue.md ";
+
+/// Name `issue`, the step's own, in the list of `files`: the step can get another one.
+pub fn name_own(files: &mut Files, issue: &str) {
+    if let Some((_, list)) = files.iter_mut().find(|(name, _)| name == ISSUES) {
+        if list == NO_ISSUE {
+            list.clear();
+        }
+        let _ = writeln!(list, "{OWN}{issue}");
+    }
+}
+
+/// The step's own issue, where `list`, a text of [`ISSUES`], names it.
+pub fn own(list: &str) -> Option<String> {
+    let issue = list.lines().find_map(|it| it.strip_prefix(OWN));
+    issue.map(str::to_owned)
+}
 
 /// The issues that `list`, a text of [`ISSUES`], says were staged.
 pub fn staged(list: &str) -> impl Iterator<Item = String> {

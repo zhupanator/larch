@@ -458,10 +458,11 @@ impl Keeper<'_> {
         let silent = |file: &Posted| {
             let of_calls = file.name.starts_with("conversation-");
             // A child's plan names its claims and has no word of them.
+            // What was reviewed isn't for everyone who reads `target` where only names are.
+            let of_inputs = [INPUTS, DESCRIBED, DESCRIBED_LAST, PLAN];
             of_calls
-                || [INPUTS, DESCRIBED, DESCRIBED_LAST, PLAN]
-                    .iter()
-                    .any(|name| file.name.ends_with(name))
+                || shown == Shown::ToReaders
+                    && of_inputs.iter().any(|name| file.name.ends_with(name))
         };
         let files = if shown == Shown::NamesAlone {
             named_alone(whole.clone(), &silent)
@@ -548,7 +549,8 @@ impl Keeper<'_> {
             restored.skipped.iter().filter(|it| !it.contains(HERE)),
         );
         let inputs = format!("review-1/{INPUTS}");
-        if !restored.files.contains_key(&inputs) {
+        let withheld = Posted::at(&inputs, String::new()).name;
+        if !restored.files.contains_key(&inputs) && !restored.withheld.contains_key(&withheld) {
             return Ok(Ok(false));
         }
         let is_kept = |name: &str| kept.iter().any(|it| it.name == name);

@@ -11,6 +11,7 @@ mod shown;
 pub mod whole_epic_tests {
     use super::super::{
         ODD_FOLDER, check,
+        child_panel::child_panel_tests::made,
         loop_ledger::loop_ledger_tests::Loop,
         names,
         recovering::recovering_tests::Says,
@@ -30,6 +31,7 @@ pub mod whole_epic_tests {
         advancing::{Ports, advance_at},
         binding::Pace,
         bindings::{bgjob_registry_root, set_test_processes, set_test_var, test_processes},
+        cleaning::clones_dir,
         epic_driver::turn_at,
         epic_snapshot::{folder, of_cycle},
         evidence_gate::TEST_DEMANDS,
@@ -1008,7 +1010,12 @@ pub mod whole_epic_tests {
                 .replace("<run>", &shell_quote(&self.host.dir())))
             .replace("<PRs>", &pr)
             .replace("<clone>", &change.own.display().to_string());
+            // Its work is shown to be the step's. No clone is left for the clean job.
+            let step_dir = self.host.step_dir(step);
+            made(&step_dir, &change.own);
             self.reviews(&of_shell(&call).expect("a command"));
+            let clones = clones_dir(&step_dir).expect("the clones");
+            fs::remove_dir_all(clones.join(step)).expect("its clone");
             self.hands_back(step, (turn, asked), &pr, None);
         }
 

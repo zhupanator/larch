@@ -218,7 +218,11 @@ files are public and a claim names security or a known kind of vulnerability,
 every record from that claim's round on stays on the machine, since each may tell
 of the claim in other words. The comment names the record and the numbers of such
 claims, and says nothing of them. What the review left then has grades and commits
-and no words. Why a reviewer gave no answer is on no PR. A machine that lacks such a record refuses to go on with
+and no words. The same holds from the first round on, for what was reviewed too,
+where not everyone who reads the PR can read each text that the reviewers were
+given, or the forge doesn't tell, as of a GitLab group's epic. A review begins and
+is handed over only on a PR that is the step's as **Whose PR** under
+[Implement-epic round files](#implement-epic-round-files) says. Why a reviewer gave no answer is on no PR. A machine that lacks such a record refuses to go on with
 the review, and names those claims. See
 [What a child's review leaves on its PR](../implement-epic.md#what-a-childs-review-leaves-on-its-pr-under-protocol-3).
 

@@ -14,7 +14,8 @@ use std::collections::BTreeSet;
 
 /// The most exchanges of a discussion (contract 9).
 pub const EXCHANGES: u32 = 2;
-/// The number of the one exchange that an owner's contest opens.
+/// The number of the exchange that an owner's first contest opens. Each later one, of other
+/// items, has the next.
 pub const CONTEST: u32 = EXCHANGES + 1;
 
 /// What is to become of a claim, the gravest last.
@@ -145,7 +146,7 @@ impl Record for Verdicts {
     }
 
     fn check(&self) -> Result<(), String> {
-        if !matches!(self.call.duty, Duty::Position | Duty::Discuss) || self.exchange() > CONTEST {
+        if !matches!(self.call.duty, Duty::Position | Duty::Discuss) {
             return Err(format!("{} gives no verdict", self.call));
         }
         self.call.check()?;
@@ -327,5 +328,8 @@ pub fn read_answer(form: &Form<'_>, answer: &str) -> Result<Lines, Fault> {
             unshown.join(", ")
         )));
     }
+    // In the order of the question, whatever order its author chose.
+    let place = |one: &Verdict| form.asked.iter().position(|(claim, _)| *claim == one.claim);
+    items.sort_by_key(place);
     Ok((items, same, back))
 }

@@ -235,6 +235,7 @@ pub mod review_engine_rounds_tests {
             let round = self.number();
             let claims = self.last().claims.clone().expect("claims");
             self.last().settlement = Some(Settlement {
+                calls: Vec::new(),
                 place: place(round),
                 claims: name(&claims),
                 verdicts: vec![RecordRef {
@@ -571,10 +572,10 @@ pub mod review_engine_rounds_tests {
         let contest = Contest {
             place: place(1),
             settlement: name(&settlement),
-            items: vec![Contested {
+            exchanges: vec![vec![Contested {
                 item: settlement.items[0].id.clone(),
                 fact: "src/a.rs:9 refuses it".to_owned(),
-            }],
+            }]],
         };
         child.last().contest = Some(contest.clone());
         assert_eq!(child.next(), Ok(Next::Settle { round: 1 }));

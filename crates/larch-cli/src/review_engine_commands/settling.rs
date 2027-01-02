@@ -25,7 +25,7 @@ use larch_core::{
         panel::{Panel, Reviewer},
         posted::public,
         record::{RecordRef, write},
-        settled::{Contest, Contested, Item, Settled as Outcome, Settlement},
+        settled::{Contest, Contested, Counts, Item, Settled as Outcome, Settlement},
         settling::{
             Ask, Done, Earlier, Given, Ground, Material, Next, Plan, Question, Table, files, plan,
         },
@@ -36,6 +36,7 @@ use larch_core::{
 use std::{
     collections::BTreeSet,
     fs,
+    ops::RangeInclusive,
     path::{Path, PathBuf},
 };
 
@@ -50,7 +51,7 @@ pub const SORTED: &str = "sorted.json";
 pub const SETTLEMENT: &str = "settlement.json";
 /// What the owner contests of it.
 pub const CONTESTED: &str = "contest.json";
-/// The settlement after that.
+/// The settlement after all that.
 pub const SETTLED_ANEW: &str = "settlement-2.json";
 
 /// Whether a file whose path ends in a name is there, by the most lines it has.
@@ -117,17 +118,25 @@ impl Held {
     /// who was called how often.
     #[must_use]
     pub fn line(&self) -> String {
-        let calls = match &self.claims.sorting {
-            Sorting::Ended { calls, .. } => calls.as_slice(),
-            Sorting::Pending => &[],
-        };
-        let mut text = format!("settled {}", self.settlement.counts.line());
-        if !calls.is_empty() {
-            text.push_str(", ");
-            text.push_str(&tally(calls));
-        }
-        text
+        line(&self.claims, Some(&self.settlement))
     }
+}
+
+/// As [`Held::line`]. Claims without a settlement are none.
+#[must_use]
+pub fn line(claims: &Inventory, settlement: Option<&Settlement>) -> String {
+    let mut calls = match &claims.sorting {
+        Sorting::Ended { calls, .. } => calls.clone(),
+        Sorting::Pending => Vec::new(),
+    };
+    calls.extend(settlement.iter().flat_map(|it| it.calls.iter().cloned()));
+    let counts = settlement.map_or_else(Counts::default, |it| it.counts.clone());
+    let mut text = format!("settled {}", counts.line());
+    if !calls.is_empty() {
+        text.push_str(", ");
+        text.push_str(&tally(&calls));
+    }
+    text
 }
 
 /// Let the calls of a batch begin, all that start together: the caller prices what
@@ -152,28 +161,45 @@ pub fn settle(asked: &Asked<'_>, launch: &Launcher<'_>) -> Result<Settled, Strin
     fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let _held = held(dir)?;
     let plan = frozen(asked)?;
-    let first = match load::<Settlement>(dir, SETTLEMENT, place)? {
+    let mut held = match load::<Settlement>(dir, SETTLEMENT, place)? {
         Some(_) => again(asked.keeper, dir, place)?,
         None => match talk(asked, &plan, None, launch)? {
             Ok((given, done)) => keep_settled(asked, &plan, (&given, *done))?,
             Err(stop) => return Ok(stop),
         },
     };
-    let contest = load::<Contest>(dir, CONTESTED, place)?;
-    let Some(contest) = contest.filter(|_| first.settlement.contest.is_none()) else {
-        return Ok(Settled::Done(Box::new(first)));
+    let Some(contest) = load::<Contest>(dir, CONTESTED, place)? else {
+        return Ok(Settled::Done(Box::new(held)));
     };
-    let (given, done) = match talk(asked, &plan, Some((&first.settlement, &contest)), launch)? {
-        Ok(ended) => ended,
-        Err(stop) => return Ok(stop),
-    };
-    let settlement = anew(&first.settlement, &contest, (&given, *done))?;
-    save(dir, SETTLED_ANEW, &settlement)?;
-    Ok(Settled::Done(Box::new(Held {
-        settlement,
-        ..first
-    })))
+    for count in covered(&contest, &held.settlement)? + 1..=contest.exchanges.len() {
+        let now = contest.until(count);
+        let (given, done) = match talk(asked, &plan, Some((&held.settlement, &now)), launch)? {
+            Ok(ended) => ended,
+            Err(stop) => return Ok(stop),
+        };
+        let calls = made(asked, &plan, CONTEST..=now.last().0)?;
+        held.settlement = anew(&held.settlement, &now, (&given, *done), calls)?;
+        save(dir, SETTLED_ANEW, &held.settlement)?;
+    }
+    Ok(Settled::Done(Box::new(held)))
 }
+
+/// How many exchanges of `contest` the `settlement` has.
+fn covered(contest: &Contest, settlement: &Settlement) -> Result<usize, String> {
+    let Some(of) = &settlement.contest else {
+        return Ok(0);
+    };
+    for count in 1..=contest.exchanges.len() {
+        let before = contest.until(count);
+        if RecordRef::of(&before, &write(&before)?) == *of {
+            return Ok(count);
+        }
+    }
+    Err(format!("{} settles another contest", settlement.place))
+}
+
+/// A settlement and what was contested of it next.
+type Before<'a> = Option<(&'a Settlement, &'a Contest)>;
 
 /// The settled round `place` in `dir`, made again from its answers, so that nobody can
 /// write another one. What the owner contested counts once it is settled too.
@@ -200,10 +226,11 @@ pub fn again(keeper: &Keeper<'_>, dir: &Path, place: &Place) -> Result<Held, Str
         format!("{} isn't what the reviewers' answers give", path.display())
     };
     // Who was silent, the settlement tells: later one may have got new attempts.
-    let replayed = |of: &Settlement, contest| -> Result<(Vec<Given>, Done), String> {
-        let mut given = given(keeper, &plan)?;
+    let replayed = |of: &Settlement, contest: Before<'_>| -> Result<(Vec<Given>, Done), String> {
+        let last = contest.map_or(EXCHANGES, |(_, contest)| contest.last().0);
+        let mut given = given(keeper, &plan, last)?;
         given.retain(|it| of.verdicts.contains(&it.record));
-        let silent = asks(&plan)
+        let silent = asks(&plan, last)
             .filter(|ask| !given.iter().any(|it| is_to(ask, &it.voice, &it.verdicts)))
             .collect();
         let table = Table {
@@ -235,11 +262,15 @@ pub fn again(keeper: &Keeper<'_>, dir: &Path, place: &Place) -> Result<Held, Str
     };
     if let Some(last) = load::<Settlement>(dir, SETTLED_ANEW, place)? {
         let contest = load::<Contest>(dir, CONTESTED, place)?.ok_or_else(|| gone(CONTESTED))?;
-        let (given, done) = replayed(&last, Some((&held.settlement, &contest)))?;
-        if anew(&held.settlement, &contest, (&given, done))? != last {
+        for count in 1..=covered(&contest, &last)? {
+            let now = contest.until(count);
+            let (given, done) = replayed(&last, Some((&held.settlement, &now)))?;
+            let calls = last.calls.clone();
+            held.settlement = anew(&held.settlement, &now, (&given, done), calls)?;
+        }
+        if held.settlement != last {
             return Err(altered(SETTLED_ANEW));
         }
-        held.settlement = last;
     }
     Ok(held)
 }
@@ -248,24 +279,36 @@ pub fn again(keeper: &Keeper<'_>, dir: &Path, place: &Place) -> Result<Held, Str
 /// discussion didn't have. The same again changes nothing.
 ///
 /// # Errors
-/// A fact that names nothing which is there, an item that isn't to be repaired, and a
-/// second contest.
+/// A fact that names nothing which is there, an item that isn't to be repaired or was
+/// contested before, and a contest that isn't settled yet.
 pub fn contest(
     (keeper, dir, place): (&Keeper<'_>, &Path, &Place),
     ground: &Ground<'_>,
     items: Vec<Contested>,
 ) -> Result<(), String> {
     let _held = held(dir)?;
-    let first = again(keeper, dir, place)?;
+    let now = again(keeper, dir, place)?;
     let before = load::<Contest>(dir, CONTESTED, place)?;
-    if let Some(before) = before {
-        return if before.items == items {
-            Ok(())
-        } else {
-            Err("this round was contested already, and its owner does it once".to_owned())
-        };
+    if let Some(before) = &before {
+        if before.exchanges.contains(&items) {
+            return Ok(());
+        }
+        let twice = items.iter().map(|it| &it.item);
+        let twice: Vec<&str> = twice
+            .filter(|it| before.items().any(|one| one.item == **it))
+            .map(ItemId::as_str)
+            .collect();
+        if !twice.is_empty() {
+            let twice = twice.join(", ");
+            return Err(format!(
+                "{twice}: contested already, and its owner does it once"
+            ));
+        }
+        if covered(before, &now.settlement)? < before.exchanges.len() {
+            return Err("what was contested last isn't settled yet".to_owned());
+        }
     }
-    let settled = &first.settlement;
+    let settled = &now.settlement;
     let is_due = |id: &ItemId| {
         let of = |it: &&Item| it.id == *id && matches!(it.outcome, Outcome::Repair { .. });
         settled.items.iter().find(of)
@@ -292,18 +335,22 @@ pub fn contest(
     if !faults.is_empty() {
         return Err(faults.join("\n"));
     }
-    let record = Contest {
-        place: place.clone(),
-        settlement: RecordRef::of(settled, &write(settled)?),
-        items,
+    let mut record = match before {
+        Some(before) => before,
+        None => Contest {
+            place: place.clone(),
+            settlement: RecordRef::of(settled, &write(settled)?),
+            exchanges: Vec::new(),
+        },
     };
+    record.exchanges.push(items);
     let record = public(&record).map_err(|fault| fault.to_string())?;
     save(dir, CONTESTED, &record)
 }
 
-/// Every answer that can be due, in the order in which they are.
-fn asks(plan: &Plan) -> impl Iterator<Item = Ask> + '_ {
-    (0..=CONTEST).flat_map(move |exchange| {
+/// Every answer that can be due up to the exchange `last`, in the order in which they are.
+fn asks(plan: &Plan, last: u32) -> impl Iterator<Item = Ask> + '_ {
+    (0..=last).flat_map(move |exchange| {
         (1..).zip(&plan.parts).flat_map(move |(part, _)| {
             plan.voices.iter().map(move |voice| Ask {
                 exchange,
@@ -321,10 +368,10 @@ fn is_to(ask: &Ask, voice: &Party, verdicts: &Verdicts) -> bool {
         && (ask.call(&call.place)).is_ok_and(|it| it.assignment == call.assignment)
 }
 
-/// The answers that are kept.
-fn given(keeper: &Keeper<'_>, plan: &Plan) -> Result<Vec<Given>, String> {
+/// The answers that are kept, up to the exchange `last`.
+fn given(keeper: &Keeper<'_>, plan: &Plan, last: u32) -> Result<Vec<Given>, String> {
     let mut all = Vec::new();
-    for ask in asks(plan) {
+    for ask in asks(plan, last) {
         if let Some(verdicts) = keeper.given::<Verdicts>(&ask.call(&plan.place)?)? {
             all.push(Given {
                 record: RecordRef::of(&verdicts, &write(&verdicts)?),
@@ -400,20 +447,16 @@ fn failures(asked: &Asked<'_>, plan: &Plan, ask: &Ask) -> Result<Vec<Missed>, St
 fn talk(
     asked: &Asked<'_>,
     plan: &Plan,
-    contest: Option<(&Settlement, &Contest)>,
+    contest: Before<'_>,
     launch: &Launcher<'_>,
 ) -> Result<Result<Talked, Settled>, String> {
-    let last = if contest.is_some() {
-        CONTEST
-    } else {
-        EXCHANGES
-    };
+    let last = contest.map_or(EXCHANGES, |(_, contest)| contest.last().0);
     // Those found silent here. A record can say that they have attempts again.
     let mut gone: BTreeSet<Ask> = BTreeSet::new();
     loop {
-        let given = given(asked.keeper, plan)?;
+        let given = given(asked.keeper, plan, last)?;
         let mut quiet = gone.clone();
-        for ask in asks(plan).filter(|it| it.exchange <= last) {
+        for ask in asks(plan, last) {
             let is_in = given.iter().any(|it| is_to(&ask, &it.voice, &it.verdicts));
             if !is_in && silent(asked, &ask)?.is_some() {
                 quiet.insert(ask);
@@ -594,6 +637,7 @@ fn settlement(claims: &Inventory, given: &[Given], done: Done) -> Result<Settlem
         claims: RecordRef::of(claims, &write(claims)?),
         verdicts: first.map(|it| it.record.clone()).collect(),
         contest: None,
+        calls: Vec::new(),
         counts: done.counts,
         items: done.items,
     })
@@ -604,8 +648,11 @@ fn anew(
     before: &Settlement,
     contest: &Contest,
     (given, done): (&[Given], Done),
+    calls: Vec<CallId>,
 ) -> Result<Settlement, String> {
     Ok(Settlement {
+        calls,
+        counts: done.counts,
         verdicts: given.iter().map(|it| it.record.clone()).collect(),
         contest: Some(RecordRef::of(contest, &write(contest)?)),
         items: done.items,
@@ -613,15 +660,15 @@ fn anew(
     })
 }
 
-/// Keep what the voices came to: the claims, then the settlement, with which the round
-/// is settled.
-fn keep_settled(
+/// Every call that was made in the `exchanges`, the failed ones too.
+fn made(
     asked: &Asked<'_>,
     plan: &Plan,
-    (given, mut done): (&[Given], Done),
-) -> Result<Held, String> {
+    exchanges: RangeInclusive<u32>,
+) -> Result<Vec<CallId>, String> {
     let mut made = Vec::new();
-    for ask in asks(plan).filter(|it| it.exchange <= EXCHANGES) {
+    let all = asks(plan, *exchanges.end());
+    for ask in all.filter(|it| exchanges.contains(&it.exchange)) {
         let (dir, all) = calls(asked, &ask)?;
         for call in &all {
             for one in attempted(&dir, call)? {
@@ -631,9 +678,19 @@ fn keep_settled(
             }
         }
     }
+    Ok(made)
+}
+
+/// Keep what the voices came to: the claims, then the settlement, with which the round
+/// is settled.
+fn keep_settled(
+    asked: &Asked<'_>,
+    plan: &Plan,
+    (given, mut done): (&[Given], Done),
+) -> Result<Held, String> {
     let claims = Inventory {
         sorting: Sorting::Ended {
-            calls: made,
+            calls: made(asked, plan, 0..=EXCHANGES)?,
             groups: std::mem::take(&mut done.groups),
         },
         ..asked.inventory.clone()
@@ -687,7 +744,7 @@ fn frozen(asked: &Asked<'_>) -> Result<Plan, String> {
         }
         return Ok(now);
     }
-    for ask in asks(&now) {
+    for ask in asks(&now, 0) {
         let (conversation, _) = calls(asked, &ask)?;
         if conversation.join(CONVERSATION).exists() {
             return Err(format!(

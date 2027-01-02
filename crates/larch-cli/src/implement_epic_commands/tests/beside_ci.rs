@@ -782,18 +782,17 @@ mod beside_ci_tests {
         assert_eq!(after.code, 0, "{:?}", after.lines);
     }
 
-    /// As above, where the judge had answered, and the round wasn't told yet: its answer
-    /// counts, and it isn't asked anew.
+    /// As above, where the voices had answered, and the round wasn't told yet: their
+    /// answers count, and nobody is asked anew.
     #[test]
-    fn a_judges_answer_counts_under_the_new_name() {
+    fn the_voices_answers_count_under_the_new_name() {
         let (mut child, _) = Child::begun();
         child.found();
         let job = child.job();
         assert_eq!(job.code, 0, "{:?}", job.lines);
         let sorted = child.step_dir().join("review-1/sorted.json");
-        fs::remove_file(&sorted).expect("the judge's decisions");
-        let later = child.run.dir.join("reviews/s1/discussion-1");
-        fs::remove_dir_all(later).expect("what follows from them");
+        fs::remove_file(&sorted).expect("what became of the claims");
+        fs::remove_file(sorted.with_file_name("settlement.json")).expect("their settlement");
         let asked = child.machine.panel.reads().len();
         relocated(&mut child);
         let job = child.job();
@@ -815,21 +814,14 @@ mod beside_ci_tests {
         let app = names(kind).app;
         let (mut child, pr) = Child::begun_on(kind);
         child.found();
-        let item = format!("## {ITEM}. repair blocking\n{REPAIR}");
-        child.says("codex", &item);
         handed(&child, &pr, "first review");
         let green = vec![vec![check("test", Conclusion::Success)]];
         let forge = &child.looped.world.forge;
         forge.script_checks(app, &child.head(), green.clone());
         let next = came_to(&child, "next");
-        let id = next.strip_prefix("round 1 triage: ").expect("a position");
-        let asks = request(&child.first());
-        assert_eq!(asks.id, id);
-        let repair = request(&child.answers(id, &ours(&asks, &item)).expect("taken"));
+        let id = next.strip_prefix("round 1 fix: ").expect("a repair");
         let now = child.pushes(&pr, "fn login() { keep_both() }\n");
-        child
-            .answers(&repair.id, &repaired(ITEM, &now))
-            .expect("taken");
+        child.answers(id, &repaired(ITEM, &now)).expect("taken");
 
         relocated(&mut child);
         let pr = pr.replace(app, "new/r");

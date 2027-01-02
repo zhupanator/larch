@@ -251,6 +251,7 @@ mod grand_resolution_tests {
             let of = || RecordRef::of(&claims, &write(&claims).expect("text"));
             let parts = plan((&claims, of()), &nothing, Vec::new()).expect("a plan");
             let settled = Settlement {
+                calls: Vec::new(),
                 place: place.clone(),
                 claims: of(),
                 verdicts: Vec::new(),

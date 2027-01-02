@@ -44,7 +44,7 @@ use larch_core::{
         panel::{Level, Reviewer, Right},
         record::{RecordRef, write},
         repairs::{Repairs, asked},
-        rounds::Next,
+        rounds::{Next, Round as Records},
         searching::{collect, staged},
         settling::Material as Settling,
         subject::{Assignment, Commit, Digest, Party, Place, Revision},
@@ -169,6 +169,9 @@ impl Round<'_> {
             }
             let child = Child::load(&self.dir, &self.place)?;
             let outside = self.outside(&child)?;
+            if hands.works {
+                self.log_settled(&child)?;
+            }
             let went = match child.history(|it| it.next(&outside))? {
                 Next::Search => self.searched(inputs, hands, said)?,
                 Next::Check { round } => self.checked(&child, inputs, round, hands)?,
@@ -397,7 +400,7 @@ impl Round<'_> {
         let mut review = self.texts(child, inputs, (round - 1, round))?;
         add_rules(&mut review, inputs, &changes)?;
         let before: Vec<Inventory> = (child.rounds().iter())
-            .filter_map(|it| it.claims.clone())
+            .filter_map(Records::as_settled)
             .collect();
         let descriptions = self.described(inputs, round, true)?;
         let mut note: String = descriptions.into_iter().map(|(_, text)| text).collect();
@@ -486,6 +489,20 @@ impl Round<'_> {
         then(&material, &|name| trees.lines(name))
     }
 
+    /// Log how each settled round was settled, once: also one without a claim, and one
+    /// after which the command was stopped.
+    fn log_settled(&self, child: &Child) -> Result<(), String> {
+        for round in child.rounds() {
+            let claims = round.claims.as_ref();
+            let Some(claims) = claims.filter(|it| it.sorting != Sorting::Pending) else {
+                continue;
+            };
+            let line = settling::line(claims, round.settlement.as_ref());
+            log_once(self.run, self.step, &format!("{}: {line}", claims.place))?;
+        }
+        Ok(())
+    }
+
     /// Have the claims of round `round` settled, what the owner contests included. Its
     /// owner has no voice in it.
     fn settled(
@@ -532,9 +549,7 @@ impl Round<'_> {
         Ok(Some(match ended {
             Settled::Done(held) => {
                 if hands.works {
-                    let line = format!("{}: {}", held.settlement.place, held.line());
-                    log_once(self.run, self.step, &line)?;
-                    said.push(line);
+                    said.push(format!("{}: {}", held.settlement.place, held.line()));
                 }
                 return Ok(None);
             }

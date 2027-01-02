@@ -8,7 +8,7 @@
 use super::{
     call::{CallId, Duty},
     record::Record,
-    settled::Said,
+    settled::{Said, Settlement},
     settling::word,
     subject::{
         Assignment, ClaimId, ClaimRef, Evidence, FindingRef, ItemId, Obligation, Party, Place,
@@ -200,9 +200,13 @@ pub struct Outcome {
     pub side: Side,
     /// Everything that the voices said of it, in order.
     pub said: Vec<Said>,
-    /// Why they take its claims for one defect, or for one of an earlier round.
+    /// Why they take its claims for one defect, or for one of an earlier round, and what
+    /// they said of each of several before that.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub joined: Vec<String>,
+    /// A voice takes it for an earlier defect that is kept private, so it is private too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 impl Outcome {
@@ -470,6 +474,25 @@ impl Inventory {
         Ok(routed)
     }
 
+    /// The same with the outcome that `settlement` has of each item, which counts after a
+    /// contest. Only for a reader: the record that others name stays as it is.
+    #[must_use]
+    pub fn as_settled(&self, settlement: Option<&Settlement>) -> Self {
+        let mut all = self.clone();
+        let Sorting::Ended { groups, .. } = &mut all.sorting else {
+            return all;
+        };
+        for item in settlement.iter().flat_map(|it| &it.items) {
+            let is_own =
+                |it: &&mut Group| it.claims.first() == item.claims.first().map(|it| &it.claim);
+            if let Some(group) = groups.iter_mut().find(is_own) {
+                group.outcome.side = item.outcome.side();
+                group.outcome.said.clone_from(&item.said);
+            }
+        }
+        all
+    }
+
     /// The claim `id`.
     #[must_use]
     pub fn claim(&self, id: &ClaimId) -> Option<&Claim> {
@@ -585,6 +608,7 @@ impl Outcome {
             side,
             said: said.into(),
             joined: Vec::new(),
+            private: false,
         }
     }
 }
@@ -673,6 +697,7 @@ mod carried_tests {
                     },
                 }],
                 joined: Vec::new(),
+                private: false,
             },
         };
         let all = Inventory {

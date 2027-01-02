@@ -121,6 +121,7 @@ mod told_tests {
                 known: None,
             });
             let settlement = Settlement {
+                calls: Vec::new(),
                 place: at.clone(),
                 claims: RecordRef {
                     record: Inventory::KIND.to_owned(),

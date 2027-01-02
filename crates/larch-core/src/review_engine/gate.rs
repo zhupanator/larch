@@ -116,6 +116,7 @@ impl Agreed {
             tells_private(&it.claims)
                 || tells_private(&it.checked)
                 || tells_private(&it.settlement)
+                || tells_private(&it.contest)
                 || it.repairs.iter().any(tells_private)
         });
         let left = history.left()?;

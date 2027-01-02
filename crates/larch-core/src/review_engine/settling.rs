@@ -8,7 +8,7 @@
 use super::{
     asking::{cited, one_line},
     call::{CallId, Duty},
-    checked::named,
+    checked::{named, ultra_serious},
     claims::{BEHIND, Claim, Group, Inventory, Outcome},
     conversation::Launch,
     material::{Read, session},
@@ -586,7 +586,7 @@ pub struct Table<'a> {
     pub given: &'a [Given],
     /// What neither a voice nor its stand-in answered, after all their attempts.
     pub silent: &'a BTreeSet<Ask>,
-    /// What the owner contests in this settlement.
+    /// The settlement before the last exchange of what the owner contests, and that.
     pub contest: Option<(&'a Settlement, &'a Contest)>,
 }
 
@@ -632,48 +632,48 @@ struct Ruled {
 /// Both voices' words in one exchange, in the order of [`Plan::voices`].
 type Words = [Option<Said>; 2];
 
-fn ruled(last: &Words) -> Option<Ruled> {
+/// What the words of the last exchange settle. `standing` is what each voice said last,
+/// also in an exchange before.
+fn ruled(last: &Words, standing: &Words) -> Option<Ruled> {
     let is_severe = |it: &Said| it.verdict.grade == Grade::Severe;
-    match last {
-        [None, None] => None,
+    let holds = |it: &&Said| it.verdict.side != Side::Leave && is_severe(it);
+    let (side, apart) = match last {
+        [None, None] => return None,
         [Some(one), None] | [None, Some(one)] => {
             let side = one.verdict.side;
+            let gone = standing
+                .iter()
+                .flatten()
+                .find(|it| it.exchange < one.exchange);
             // Nobody spoke against it, so what it calls severe is repaired too.
-            let side = if side == Side::Leave && is_severe(one) {
-                Side::Repair
-            } else {
-                side
-            };
-            Some(Ruled {
-                side,
-                apart: Some(format!(
-                    "{} alone answered to the end, so what it wants repaired or calls severe is repaired",
-                    one.by
-                )),
-            })
-        }
-        [Some(one), Some(other)] if one.verdict.side == other.verdict.side => Some(Ruled {
-            side: one.verdict.side,
-            apart: None,
-        }),
-        [Some(one), Some(other)] => {
-            let holds = |it: &&Said| it.verdict.side == Side::Repair && is_severe(it);
-            let (side, why) = [one, other].into_iter().find(holds).map_or_else(
+            let own = if is_severe(one) { Side::Repair } else { side };
+            let (side, why) = gone.filter(holds).filter(|_| side != Side::Repair).map_or_else(
                 || {
-                    let why = "the voices ended apart, and none maintains that it is severe";
-                    (Side::Leave, why.to_owned())
+                    let what = "alone answered to the end, so what it wants repaired or calls severe is repaired";
+                    (own, format!("{} {what}", one.by))
                 },
-                |it| {
-                    let why = format!("{} maintains that it is severe, and names the steps", it.by);
-                    (Side::Repair, why)
+                |gone| {
+                    let what = "called it severe with its last word, and gave no answer after it";
+                    (Side::Repair, format!("{} {what}", gone.by))
                 },
             );
-            Some(Ruled {
-                side,
-                apart: Some(why),
-            })
+            (side, Some(why))
         }
-    }
+        [Some(one), Some(other)] if one.verdict.side == other.verdict.side => {
+            (one.verdict.side, None)
+        }
+        [Some(one), Some(other)] => [one, other].into_iter().find(holds).map_or_else(
+            || {
+                let why = "the voices ended apart, and none maintains that it is severe";
+                (Side::Leave, Some(why.to_owned()))
+            },
+            |it| {
+                let why = format!("{} maintains that it is severe, and names the steps", it.by);
+                (Side::Repair, Some(why))
+            },
+        ),
+    };
+    Some(Ruled { side, apart })
 }
 
 impl<'a> Table<'a> {
@@ -725,19 +725,10 @@ impl<'a> Table<'a> {
         all.map(|it| (&it.id, head(&of, &it.id))).collect()
     }
 
-    /// Whether nobody answered for `voice` on `claim` in the separate verdict.
-    fn is_silent(&self, voice: &Party, claim: &ClaimId) -> bool {
-        self.silent.contains(&Ask {
-            exchange: 0,
-            part: self.part(claim),
-            voice: voice.clone(),
-        })
-    }
-
-    /// The claims, those together that both voices call one defect. Where one of them
-    /// gave no answer, the other's word is enough.
+    /// The claims, those together that both voices call one defect. One voice alone joins
+    /// nothing: the other would be taken to agree, and its verdict to be on both.
     fn groups(&self) -> Vec<Vec<ClaimId>> {
-        let said = (self.plan.voices.each_ref()).map(|voice| (voice, self.alike(voice)));
+        let said = (self.plan.voices.each_ref()).map(|voice| self.alike(voice));
         // What nobody could examine stays open by its own name.
         let is_unseen = |it: &ClaimId| {
             self.inventory
@@ -745,15 +736,8 @@ impl<'a> Table<'a> {
                 .is_some_and(|it| it.unseen.is_some())
         };
         let is_one = |one: &ClaimId, other: &ClaimId| {
-            if is_unseen(one) || is_unseen(other) {
-                return false;
-            }
-            let mut named = false;
-            said.iter().all(|(voice, heads)| {
-                let same = heads.get(one) == heads.get(other);
-                named |= same;
-                same || self.is_silent(voice, one) || self.is_silent(voice, other)
-            }) && named
+            let mut heads = said.iter();
+            !is_unseen(one) && !is_unseen(other) && heads.all(|of| of.get(one) == of.get(other))
         };
         let mut groups: Vec<Vec<ClaimId>> = Vec::new();
         for claim in &self.inventory.claims {
@@ -799,6 +783,16 @@ impl<'a> Table<'a> {
         (self.plan.voices.each_ref()).map(|voice| self.said(voice, group, exchange))
     }
 
+    /// What each voice said last of `group`, up to `exchange`.
+    fn standing(&self, group: &[ClaimId], exchange: u32) -> Words {
+        let all = |voice: &Party| {
+            (0..=exchange)
+                .rev()
+                .find_map(|it| self.said(voice, group, it))
+        };
+        self.plan.voices.each_ref().map(all)
+    }
+
     /// Whether `exchange` has to be about `group`: both answered in each one before,
     /// and never said the same.
     fn reaches(&self, group: &[ClaimId], exchange: u32) -> bool {
@@ -809,7 +803,7 @@ impl<'a> Table<'a> {
 
     /// The groups that `ask` is about.
     fn of(&self, ask: &Ask) -> Vec<Vec<ClaimId>> {
-        if ask.exchange == CONTEST {
+        if ask.exchange >= CONTEST {
             return self.contested(ask.part);
         }
         let mut groups = self.groups();
@@ -822,7 +816,7 @@ impl<'a> Table<'a> {
         let Some((settlement, contest)) = self.contest else {
             return Vec::new();
         };
-        let named = |it: &&Item| contest.items.iter().any(|one| one.item == it.id);
+        let named = |it: &&Item| contest.last().1.iter().any(|one| one.item == it.id);
         let items = settlement.items.iter().filter(named);
         let claims = items.map(|it| it.claims.iter().map(|it| it.claim.clone()).collect());
         claims
@@ -842,8 +836,8 @@ impl<'a> Table<'a> {
         };
         let stage = match ask.exchange {
             0 => "The separate verdict",
-            CONTEST => "The contest",
-            _ => "The discussion",
+            1..CONTEST => "The discussion",
+            _ => "The contest",
         };
         let mut heads = vec!["What you decide", stage];
         let claims: Vec<&Claim> = if ask.exchange == 0 {
@@ -871,6 +865,7 @@ impl<'a> Table<'a> {
         for head in heads {
             let own = section(SETTLE, head)?;
             let own = own.replace("{{open}}", OPEN).replace("{{close}}", CLOSE);
+            let own = own.replace("{{grounds}}", &ultra_serious());
             let _ = write!(text, "\n{own}\n");
             if head == "The architecture files" {
                 for (name, _) in &architecture {
@@ -949,10 +944,11 @@ impl<'a> Table<'a> {
                 }
             }
             text.push('\n');
-            if let Some((_, contest)) = self.contest.filter(|_| ask.exchange == CONTEST) {
+            if let Some((_, contest)) = self.contest.filter(|_| ask.exchange >= CONTEST) {
                 let id = item_id(&self.plan.place, &group[0]).ok();
                 let facts = contest
-                    .items
+                    .last()
+                    .1
                     .iter()
                     .filter(|it| Some(&it.item) == id.as_ref());
                 for one in facts {
@@ -980,8 +976,10 @@ impl<'a> Table<'a> {
     /// # Errors
     /// Claims that the plan doesn't have.
     pub fn next(&self) -> Result<Next, String> {
-        let first = if self.contest.is_some() { CONTEST } else { 0 };
-        let last = if first == 0 { EXCHANGES } else { first };
+        let (first, last) = self.contest.map_or((0, EXCHANGES), |(_, contest)| {
+            let (number, _) = contest.last();
+            (number, number)
+        });
         for exchange in first..=last {
             let mut due = Vec::new();
             for (part, _) in (1..).zip(&self.plan.parts) {
@@ -1008,8 +1006,8 @@ impl<'a> Table<'a> {
     }
 
     fn done(&self) -> Result<Done, String> {
-        if let Some((settlement, _)) = self.contest {
-            return self.reopened(settlement);
+        if let Some((settlement, contest)) = self.contest {
+            return self.reopened(settlement, contest.last().0);
         }
         let mut counts = Counts {
             claims: self.inventory.claims.len(),
@@ -1022,18 +1020,14 @@ impl<'a> Table<'a> {
             let mut exchanges = 0;
             for exchange in (0..=EXCHANGES).take_while(|it| self.reaches(&claims, *it)) {
                 let words = self.words(&claims, exchange);
-                for (voice, (before, now)) in self.plan.voices.iter().zip(last.iter().zip(&words)) {
-                    if let (Some(before), Some(now)) = (before, now)
-                        && before.verdict.side != now.verdict.side
-                    {
-                        *counts.gave_way.entry(voice.clone()).or_default() += 1;
-                    }
-                }
+                counts.give_way(&last, &words);
                 said.extend(words.iter().flatten().cloned());
                 last = words;
                 exchanges = exchange;
             }
-            let ruled = ruled(&last).ok_or_else(|| format!("{}: nobody judged it", claims[0]))?;
+            let standing = self.standing(&claims, exchanges);
+            let ruled = ruled(&last, &standing)
+                .ok_or_else(|| format!("{}: nobody judged it", claims[0]))?;
             counts.defects += 1;
             let is_alone = last.contains(&None);
             counts.alone += usize::from(is_alone);
@@ -1046,11 +1040,12 @@ impl<'a> Table<'a> {
                     side: ruled.side,
                     said: said.clone(),
                     joined: self.joined(&claims),
+                    private: self.is_private_again(&claims),
                 },
             });
             let ended_apart = ruled.apart.is_some() && !is_alone;
             if ruled.side == Side::Repair || ended_apart {
-                items.push(self.item(&claims, (said, &last), ruled)?);
+                items.push(self.item(&claims, (said, &standing), ruled)?);
             }
         }
         Ok(Done {
@@ -1060,7 +1055,19 @@ impl<'a> Table<'a> {
         })
     }
 
-    /// Why the voices take `claims` for one defect, or for one of an earlier round.
+    /// Whether a voice takes one of `claims` for an earlier defect that is kept private.
+    fn is_private_again(&self, claims: &[ClaimId]) -> bool {
+        let back = self.given.iter().flat_map(|it| &it.verdicts.back);
+        let named: Vec<&ItemId> = back
+            .filter(|it| claims.contains(&it.claim))
+            .map(|it| &it.of)
+            .collect();
+        let mut earlier = self.plan.earlier.iter();
+        earlier.any(|it| it.private && named.contains(&&it.id))
+    }
+
+    /// Why the voices take `claims` for one defect, or for one of an earlier round, and
+    /// what they said of each alone where there are several: [`Self::said`] has one word.
     fn joined(&self, claims: &[ClaimId]) -> Vec<String> {
         let mut all = Vec::new();
         for own in self.given.iter().map(|it| &it.verdicts) {
@@ -1068,34 +1075,43 @@ impl<'a> Table<'a> {
             all.extend(same.map(|it| format!("{} is {}: {}", it.claim, it.of, it.why)));
             let back = own.back.iter().filter(|it| claims.contains(&it.claim));
             all.extend(back.map(|it| format!("{} is {}: {}", it.claim, it.of, it.why)));
+            if claims.len() > 1 && own.exchange() == 0 {
+                let each = own.items.iter().filter(|it| claims.contains(&it.claim));
+                all.extend(each.map(|it| format!("{}: {}", it.claim, word(it))));
+            }
         }
         all
     }
 
-    /// `settlement` with what was contested settled anew.
-    fn reopened(&self, settlement: &Settlement) -> Result<Done, String> {
+    /// `settlement` with what was contested settled anew in `exchange`.
+    fn reopened(&self, settlement: &Settlement, exchange: u32) -> Result<Done, String> {
         let mut items = settlement.items.clone();
+        let mut counts = settlement.counts.clone();
         for (part, _) in (1..).zip(&self.plan.parts) {
             for claims in self.contested(part) {
                 let id = item_id(&self.plan.place, &claims[0])?;
-                let last = self.words(&claims, CONTEST);
-                let ruled = ruled(&last).ok_or_else(|| format!("{id}: nobody judged it anew"))?;
+                let last = self.words(&claims, exchange);
+                let standing = self.standing(&claims, exchange);
+                let ruled = ruled(&last, &standing)
+                    .ok_or_else(|| format!("{id}: nobody judged it anew"))?;
                 let Some(item) = items.iter_mut().find(|it| it.id == id) else {
                     continue;
                 };
                 let mut said = item.said.clone();
                 said.extend(last.iter().flatten().cloned());
-                let now = self.item(&claims, (said, &last), ruled)?;
-                *item = Item {
+                let now = Item {
                     known: item.known.clone(),
-                    ..now
+                    ..self.item(&claims, (said, &standing), ruled)?
                 };
+                counts.give_way(&self.standing(&claims, EXCHANGES), &last);
+                counts.contest(item, &now);
+                *item = now;
             }
         }
         Ok(Done {
             groups: Vec::new(),
             items,
-            counts: settlement.counts.clone(),
+            counts,
         })
     }
 
@@ -1143,24 +1159,17 @@ impl<'a> Table<'a> {
         })
     }
 
-    /// The earlier defect that every voice who answered takes `claims` for.
+    /// The earlier defect that both voices take `claims` for.
     fn known(&self, claims: &[ClaimId]) -> Option<ItemId> {
-        let named = |voice: &Party| {
+        let named = |voice: &Party| -> Vec<&ItemId> {
             let own = self.given.iter().filter(|it| it.voice == *voice);
-            let own: Vec<&Given> = own.filter(|it| it.verdicts.exchange() == 0).collect();
-            let back = own.iter().flat_map(|it| &it.verdicts.back);
-            let back: Vec<&ItemId> = back
-                .filter(|it| claims.contains(&it.claim))
+            let back = own.flat_map(|it| &it.verdicts.back);
+            back.filter(|it| claims.contains(&it.claim))
                 .map(|it| &it.of)
-                .collect();
-            let spoke = claims.iter().any(|it| !self.is_silent(voice, it));
-            (spoke, back)
+                .collect()
         };
-        let all = self.plan.voices.each_ref().map(named);
-        let mut spoke = all.iter().filter(|(spoke, _)| *spoke).map(|(_, back)| back);
-        let first = spoke.next()?;
-        let common = |it: &&&ItemId| spoke.clone().all(|other| other.contains(*it));
-        first.iter().find(common).map(|it| (*it).clone())
+        let [first, other] = self.plan.voices.each_ref().map(named);
+        first.into_iter().find(|it| other.contains(it)).cloned()
     }
 }
 

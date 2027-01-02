@@ -66,6 +66,7 @@ use larch_core::{
         conversation::{ATTEMPTS, Launched, RunsOn},
         figures::figures,
         panel::{Level, Panel, Reviewer, SetupProbe},
+        rounds::Round as Records,
         searching::{A_CLONE, Material},
         subject::{Assignment, Party, Place, Revision, Unit},
     },
@@ -538,7 +539,7 @@ impl<'a> Round<'a> {
         let pushes = rounds.iter().flat_map(|it| &it.repairs);
         let repairs: Vec<_> = pushes.map(|it| it.repairs.clone()).collect();
         let checks: Vec<_> = rounds.iter().filter_map(|it| it.checked.clone()).collect();
-        let judged: Vec<_> = rounds.iter().filter_map(|it| it.claims.clone()).collect();
+        let judged: Vec<_> = rounds.iter().filter_map(Records::as_settled).collect();
         let line = figures(&repairs, &checks, &judged)?.line();
         line.map_or(Ok(()), |line| note_once(self.run, self.step, &line))
     }

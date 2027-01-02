@@ -339,7 +339,7 @@ mod child_issues_tests {
         assert_eq!(
             comments(&world, &s4),
             [
-                "Reopened on the operator's word: step s4 of the epic is doing; it was closed by alice."
+                "Reopened on the operator's word: step s4 of the epic is doing; it was closed by alice. (/implement-epic)"
             ]
         );
         assert!(

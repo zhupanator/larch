@@ -353,7 +353,8 @@ pub struct ChangeText {
 }
 
 /// A comment as read.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Comment {
     pub id: String,
     pub author: String,

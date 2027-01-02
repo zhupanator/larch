@@ -57,11 +57,45 @@ pub async fn check_writers(
     if forge.kind() != ForgeKind::GitHub {
         return Ok(());
     }
+    for comment in &mut *comments {
+        comment.trusted = false;
+    }
+    ask(forge, target, comments, counts).await
+}
+
+/// As [`check_writers`], of all `comments`, and on GitLab as well.
+///
+/// Its binding also says that an author is no writer where it can't read that, so those are
+/// asked once more. A group's epic has no project to ask about.
+///
+/// # Errors
+/// As there.
+pub async fn check_every_writer(
+    forge: &dyn RunForge,
+    target: &str,
+    comments: &mut [Comment],
+) -> Result<(), String> {
+    if forge.kind() == ForgeKind::GitHub {
+        return check_writers(forge, target, comments, |_| true).await;
+    }
+    if project_of(target).is_none() {
+        return Ok(());
+    }
+    ask(forge, target, comments, |it| !it.trusted).await
+}
+
+/// Ask for the access of the author of each comment that `counts`.
+async fn ask(
+    forge: &dyn RunForge,
+    target: &str,
+    comments: &mut [Comment],
+    counts: impl Fn(&Comment) -> bool + Send + Sync,
+) -> Result<(), String> {
     let project = project_of(target).ok_or_else(|| format!("`{target}` names no repository"))?;
     let mut checked: BTreeMap<(String, String), bool> = BTreeMap::new();
     for comment in comments {
-        comment.trusted = false;
-        if !counts(comment) || !is_github_login(&comment.author) {
+        let is_account = forge.kind() != ForgeKind::GitHub || is_github_login(&comment.author);
+        if !counts(comment) || !is_account {
             continue;
         }
         let key = (comment.author_id.clone(), comment.author.clone());

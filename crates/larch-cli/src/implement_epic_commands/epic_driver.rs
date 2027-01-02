@@ -55,12 +55,12 @@ use larch_core::{
         phases::{Phase, Position},
         records::parse_costs,
         requests::{Back, Channel, Due, Request},
-        settings::{Settings, cli_limits, probe_limits},
+        settings::{Settings, cli_limits, probe_limits, search_limits},
         timeline, utc_now,
     },
     read_optional_text,
     review_engine::{
-        call::CallId,
+        call::{CallId, tally},
         conversation::Launched,
         costs::untaken,
         evidence::{parse_unit, unit_name},
@@ -701,7 +701,8 @@ pub(super) fn stands(run: &Run, (cycle, dir): (u8, &Path), of: &str, now: Standi
 }
 
 /// What lets a batch of calls of `cycle` begin: it prices what has ended, looks
-/// whether the session stops, and logs the calls.
+/// whether the session stops, and logs how many there are and which. The searches of a
+/// round are one batch, so it says how many the round makes before the first of them.
 pub(super) fn begins<'a>(
     run: &'a Run,
     settings: &'a Settings,
@@ -716,7 +717,8 @@ pub(super) fn begins<'a>(
             return Ok(Some(why));
         }
         let names: Vec<String> = calls.iter().map(ToString::to_string).collect();
-        log(run, cycle, &format!("begin {}", names.join(", ")))?;
+        let begun = format!("begin {}: {}", tally(calls), names.join(", "));
+        log(run, cycle, &begun)?;
         Ok(None)
     }
 }
@@ -1033,6 +1035,7 @@ pub(super) fn with_calls<T>(
     let probing = probe_limits(bindings::env)?;
     let (probes, admission) = setups_bound(Some(&account), &setups, &probing)?;
     let (limits, given) = (cli_limits(bindings::env)?, call_environment());
+    let searches = search_limits(bindings::env)?;
     let turn = Mutex::new(());
     let clone = |call: &CallId| {
         let trees = trees(call)?;
@@ -1052,6 +1055,7 @@ pub(super) fn with_calls<T>(
         let over = || stops(run);
         let mut launching = Launching::new((run, &own), &clone, (&limits, &given), stop);
         launching.over = Some(&over);
+        launching.searches = Some(&searches);
         let calls = Calls {
             runs_on: &|one| called_as(one, &probes, &admission.signed_out),
             holds: &|id| account.holds(id),

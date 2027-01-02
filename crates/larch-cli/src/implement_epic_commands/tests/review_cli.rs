@@ -22,8 +22,8 @@ pub(super) mod review_cli_tests {
             programs::set_test_programs,
             restricting,
             review_cli::{
-                CallSetup, call_environment, context::of_round, review_cli, review_cli_verb,
-                signed_in, still_admitted, test_waits,
+                CallSetup, call_environment, context::of_round, pins_of, review_cli,
+                review_cli_verb, signed_in, still_admitted, test_waits,
             },
             reviewers::{EpicPanel, StartPanel, append_log, probe_bound},
             reviewing::reviewed,
@@ -571,6 +571,29 @@ pub(super) mod review_cli_tests {
 
     fn read(dir: &Path, name: &str) -> String {
         fs::read_to_string(dir.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
+    }
+
+    /// Protocol 3's calls are priced by its own table, so no setting gives them a model.
+    #[test]
+    fn a_setting_replaces_the_models_of_protocol_two_alone() {
+        let dir = tempfile::tempdir().expect("directory");
+        let path = dir.path().join("reviewers.tsv");
+        fs::write(
+            &path,
+            "role\tcli\tmodel\teffort\nreview\topus\tclaude-other\thigh\n",
+        )
+        .expect("pins");
+        let model = |protocol| {
+            let lookup = |_: &str| Some(path.display().to_string());
+            let pins = pins_of(protocol, lookup).expect("pins");
+            pins.pin(Role::Review, Cli::Opus)
+                .expect("opus")
+                .model
+                .clone()
+        };
+        let shipped = PanelPins::shipped().expect("shipped");
+        let shipped = &shipped.pin(Role::Review, Cli::Opus).expect("opus").model;
+        assert_eq!((model(2).as_str(), &model(3)), ("claude-other", shipped));
     }
 
     /// #10081: the epic and the issues that the step's issue refers to are

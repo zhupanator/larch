@@ -58,11 +58,13 @@ struct Whole<T> {
 pub enum Fault {
     /// Cut, empty, altered or malformed.
     Unreadable { name: String, why: String },
-    /// Of a form this larch does not know: a later larch wrote it.
+    /// Of a form this larch does not know: a later larch wrote it, or an earlier one.
     Unknown {
         name: String,
         kind: &'static str,
         version: u32,
+        /// The version that this larch knows.
+        known: u32,
     },
     /// Of another kind, or another one of its kind.
     Foreign { name: String, why: String },
@@ -76,10 +78,18 @@ impl fmt::Display for Fault {
                 name,
                 kind,
                 version,
-            } => write!(
-                f,
-                "{name} is a `{kind}` record of version {version}, which this larch does not know: a later larch wrote it"
-            ),
+                known,
+            } => {
+                let who = if version > known {
+                    "a later larch wrote it"
+                } else {
+                    "an earlier larch wrote it, and its work goes on only with that one"
+                };
+                write!(
+                    f,
+                    "{name} is a `{kind}` record of version {version}, which this larch does not know: {who}"
+                )
+            }
             Self::Foreign { name, why } => write!(f, "{name} is another record: {why}"),
         }
     }
@@ -173,6 +183,7 @@ pub fn take<T: Record>(name: &str, text: &str) -> Result<T, Fault> {
             name: name.to_owned(),
             kind: T::KIND,
             version: head.version,
+            known: T::VERSION,
         });
     }
     let whole: Whole<T> =

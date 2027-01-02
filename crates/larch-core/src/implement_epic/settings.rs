@@ -31,7 +31,7 @@ pub const SETTINGS: [(&str, &str); 28] = [
     ("PROBE_SECONDS", "30"),
     ("CLI_SECONDS", "900"),
     ("CODEX_PLACES", "10"),
-    ("CLAUDE_PLACES", "10"),
+    ("CLAUDE_PLACES", "4"),
     ("GRACE_SECONDS", "2"),
     ("FIXER_CONTEXT", "150000"),
     ("HANDBACK_CONTEXT", "250000"),
@@ -424,6 +424,22 @@ pub fn cli_limits(lookup: impl Fn(&str) -> Option<String>) -> Result<ProbeLimits
     })
 }
 
+/// The limits of a search in an epic's final review.
+///
+/// One conversation can have a large
+/// part of an epic there: half of those measured in the review of epic #10465 took more
+/// than 900 s, the longest 1,547 s, with half of what one can have now (#10748). So
+/// without `CLI_SECONDS` it has an hour. A value that is given holds for it too.
+///
+/// # Errors
+/// As [`cli_limits`].
+pub fn search_limits(lookup: impl Fn(&str) -> Option<String>) -> Result<ProbeLimits, String> {
+    Ok(ProbeLimits {
+        probe: read_seconds(&lookup, "CLI_SECONDS", "3600")?,
+        ..cli_limits(lookup)?
+    })
+}
+
 /// `GRACE_SECONDS` (default 2) alone, between a call's TERM and its KILL.
 ///
 /// # Errors
@@ -453,8 +469,8 @@ pub fn round_lock_seconds_setting(lookup: impl Fn(&str) -> Option<String>) -> Re
         })
 }
 
-/// How many calls of `cli` may run at once over the whole run: `CODEX_PLACES`
-/// `CLAUDE_PLACES`, unset or blank meaning 10. Another CLI has no such limit.
+/// How many calls of `cli` may run at once over the whole run: `CODEX_PLACES`, unset or
+/// blank meaning 10, or `CLAUDE_PLACES`, meaning 4. Another CLI has no such limit.
 ///
 /// Kept apart from [`Settings`] because only a call of protocol 3 reads it.
 ///
@@ -464,12 +480,12 @@ pub fn places_setting(
     cli: VendorProgram,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<usize>, String> {
-    let name = match cli {
-        VendorProgram::Codex => "CODEX_PLACES",
-        VendorProgram::Claude => "CLAUDE_PLACES",
+    let (name, default) = match cli {
+        VendorProgram::Codex => ("CODEX_PLACES", 10),
+        VendorProgram::Claude => ("CLAUDE_PLACES", 4),
         VendorProgram::Cursor => return Ok(None),
     };
-    let places = positive_integer(lookup, name, 10)?;
+    let places = positive_integer(lookup, name, default)?;
     Ok(Some(usize::try_from(places).unwrap_or(usize::MAX)))
 }
 
@@ -637,6 +653,17 @@ mod tests {
         );
     }
 
+    /// #10748: a search of a whole epic has more time, unless a value is given.
+    #[test]
+    fn a_search_of_an_epic_has_an_hour_or_what_is_given() {
+        for (given, seconds) in [("", 3_600), ("1200", 1_200)] {
+            let calls = search_limits(lookup(&[("CLI_SECONDS", given)])).expect("limits");
+            assert_eq!(calls.probe.duration.as_secs(), seconds);
+            assert_eq!(calls.grace.duration.as_secs(), 2);
+        }
+        assert!(search_limits(lookup(&[("CLI_SECONDS", "0")])).is_err());
+    }
+
     #[test]
     fn reviewer_settings_read_apart_from_the_others() {
         assert_eq!(reviewers_setting(lookup(&[])), None);
@@ -657,7 +684,9 @@ mod tests {
         let given = &[("CODEX_PLACES", "3"), ("CLAUDE_PLACES", "0")];
         assert_eq!(places(VendorProgram::Codex, &[]), Ok(Some(10)));
         assert_eq!(places(VendorProgram::Codex, given), Ok(Some(3)));
-        assert_eq!(places(VendorProgram::Claude, &[]), Ok(Some(10)));
+        assert_eq!(places(VendorProgram::Claude, &[]), Ok(Some(4)));
+        let more = &[("CLAUDE_PLACES", "7")];
+        assert_eq!(places(VendorProgram::Claude, more), Ok(Some(7)));
         assert!(places(VendorProgram::Claude, given).is_err());
         assert_eq!(places(VendorProgram::Cursor, given), Ok(None));
         let limits = probe_limits(lookup(&[])).expect("defaults");

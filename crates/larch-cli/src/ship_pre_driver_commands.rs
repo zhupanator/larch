@@ -38,7 +38,7 @@ use crate::{
     migration_governance_commands::lower_sha1,
     push_network::current_branch_from,
     push_rebase::sorted_lossy_unmerged_paths,
-    ship_checks::{demanded_list, holds_a_push},
+    ship_checks::{Hold, demanded_list},
     ship_pr_commands::{
         CHECK_REASON, DEMANDED_FAILED_REASON, DEMANDED_LIST_REASON, GOVERNANCE_REASONS_KEY,
         GOVERNANCE_RECEIPT_BASE_KEY, GOVERNANCE_STALE_SCOPE_REASON, GOVERNANCE_TARGET_BASE_KEY,
@@ -623,10 +623,15 @@ pub fn pre_driver(arguments: &[OsString]) -> ExitCode {
     }
     // Without a repository to push to, nothing waits for a push.
     if !(read_kv(&state).get("REPO_UNAVAILABLE")).is_some_and(|value| truthy(value))
-        && let Err(why) = demanded_list(&tmpdir, &repo_root)
+        && let Err(hold) = demanded_list(&tmpdir, &repo_root)
     {
+        let (why, action) = match hold {
+            Hold::List(why) => (why, DEMANDED_LIST_ACTION),
+            Hold::Failed { check, .. } => (check, "stall"),
+            Hold::Untold(why) => (why, "stall"),
+        };
         emit_kv("DETAIL", &safe_line(&why));
-        emit_kv("NEXT_ACTION", DEMANDED_LIST_ACTION);
+        emit_kv("NEXT_ACTION", action);
         return ExitCode::from(3);
     }
     let oos = run_larch(
@@ -665,7 +670,7 @@ pub fn pre_driver(arguments: &[OsString]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Rebase and force-push the persisted feature branch before autonomous repair.
+/// Rebase the persisted feature branch before autonomous repair.
 pub fn pre_fix_rebase(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_required_with_help(
         arguments,
@@ -760,7 +765,7 @@ fn run_pre_fix_rebase(tmpdir: &Path, context: &PreFixContext) -> ExitCode {
     } else {
         "origin"
     };
-    let first = run_rebase_command(cwd, remote, true);
+    let first = run_rebase_command(cwd, remote);
     if first.setup_error {
         return pre_fix_failure(&format!("handoff setup failed: {}", first.detail));
     }
@@ -799,20 +804,6 @@ fn run_pre_fix_rebase(tmpdir: &Path, context: &PreFixContext) -> ExitCode {
         );
     }
 
-    let pushed = run_rebase_command(cwd, remote, leave_push(tmpdir, state));
-    if pushed.setup_error {
-        return pre_fix_failure(&format!("handoff setup failed: {}", pushed.detail));
-    }
-    if pushed.rc == 1 && !pushed.conflicts.is_empty() {
-        let conflict = conflict_fields(&pushed.conflicts);
-        if let Err(error) = persist_conflict(tmpdir, &conflict, true) {
-            return pre_fix_failure(&format!("cannot write conflict handoff: {error}"));
-        }
-        return finish_pre_fix(tmpdir, "conflict", "conflict-fix", "");
-    }
-    if pushed.rc != 0 {
-        return emit_pre_fix("stall", "stall", &pushed.detail);
-    }
     if before != head_oid(cwd) {
         let count = state
             .get("REBASE_COUNT")
@@ -828,12 +819,6 @@ fn run_pre_fix_rebase(tmpdir: &Path, context: &PreFixContext) -> ExitCode {
     finish_pre_fix(tmpdir, "ok", "continue", "")
 }
 
-/// Whether the push is the ship driver's, after what the repository demands before it:
-/// the first one, and every later one where something is demanded.
-fn leave_push(tmpdir: &Path, state: &BTreeMap<String, String>) -> bool {
-    state.get("PR_NUMBER").is_none_or(String::is_empty) || holds_a_push(tmpdir)
-}
-
 struct RebaseCommandResult {
     rc: i32,
     conflicts: String,
@@ -841,17 +826,13 @@ struct RebaseCommandResult {
     setup_error: bool,
 }
 
-fn run_rebase_command(cwd: &Path, remote: &str, no_push: bool) -> RebaseCommandResult {
-    let mut arguments: Vec<OsString> = vec!["push".into(), "rebase".into()];
-    if no_push {
-        arguments.extend(["--no-push".into(), "--keep-on-conflict".into()]);
-    }
-    arguments.extend([
-        "--base-remote".into(),
-        remote.into(),
-        "--base-ref".into(),
-        "main".into(),
-    ]);
+/// Rebase only. Each push is the ship driver's, after what the repository demands.
+fn run_rebase_command(cwd: &Path, remote: &str) -> RebaseCommandResult {
+    #[rustfmt::skip]
+    let arguments: Vec<OsString> = vec![
+        "push".into(), "rebase".into(), "--no-push".into(), "--keep-on-conflict".into(),
+        "--base-remote".into(), remote.into(), "--base-ref".into(), "main".into(),
+    ];
     match run_larch(cwd, &arguments) {
         Ok(output) => {
             let fields = KvDocument::parse(

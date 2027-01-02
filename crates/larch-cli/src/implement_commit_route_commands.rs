@@ -48,6 +48,7 @@ use crate::{
     implement_scope_disposition_commands::{
         compute_and_write_plan_coverage, invalidate_if_stale, plan_coverage_contract_rows,
     },
+    ship_checks::{head_of, settle_check},
 };
 
 // ---------------------------------------------------------------------------

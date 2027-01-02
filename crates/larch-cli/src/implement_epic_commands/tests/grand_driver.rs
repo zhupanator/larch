@@ -288,8 +288,13 @@ pub(super) mod grand_driver_tests {
 
         same_hand_back_again(&host);
         let logs = step_logs(&host.run);
-        assert!(logs.contains("### @cycle-1\n- 20"), "{logs}");
-        assert!(logs.contains(" note: answered round-1/map"), "{logs}");
+        for part in [
+            "### @cycle-1\n- 20",
+            " note: answered round-1/map",
+            " note: begin 1 call (epic-generic 1): the Search call of epic-generic",
+        ] {
+            assert!(logs.contains(part), "{part} in {logs}");
+        }
     }
 
     /// The same again launches nothing, and other counts are refused.

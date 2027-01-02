@@ -424,6 +424,74 @@ mod holds_landing_tests {
         }
     }
 
+    /// A landing under a hold couldn't take out a PR that others had put in the queue, of which
+    /// it has no record of its own: the session tries each such PR again.
+    #[test]
+    fn a_withdrawal_that_failed_is_made_again_by_the_session() {
+        for kind in KINDS {
+            for merges in [false, true] {
+                let (world, pr, dir) = queued(kind);
+                let other = format!("{pr}0");
+                world.forge.add_change(&other, "other", &"b".repeat(40));
+                let mut table = world.run.table().expect("table");
+                table.steps[0].mr.push(other.clone());
+                table.steps[0].head.push("b".repeat(40));
+                world.run.save_table(&table).expect("table");
+                let heads = format!("{},{}", table.steps[0].head[0], "b".repeat(40));
+                reviewed_at(&world.run.step_dir("s1").expect("dir"), &heads);
+                world.forge.state().queued.insert(other.clone());
+                let (run, forge) = (world.run.clone(), world.forge.clone());
+                at(&world, ("read_change", 1), move || {
+                    Hold::Word.begin(&run, &dir);
+                    let out = Failure::new(FailureKind::Timeout, "no answer");
+                    let refusals = &mut forge.state().refusals;
+                    refusals.insert("dequeue".to_owned(), vec![out; 2].into());
+                });
+                landed(&world);
+                let queue = || world.forge.state().queued.clone();
+                assert!(queue().contains(&pr) && queue().contains(&other));
+                let sent = world.run.step_dir("s1").expect("dir").join(MERGE_SENT);
+                assert!(!sent.exists());
+
+                if merges {
+                    let mut state = world.forge.state();
+                    state.queued.remove(&other);
+                    state.changes.get_mut(&other).expect("pr").state = ChangeState::Merged;
+                }
+                let leave = || {
+                    let table = world.run.table().expect("table");
+                    let step = table.get("s1").expect("step");
+                    leave_held(&world.run, &table, step).expect("looked");
+                };
+                // One that fails again keeps the other one from nothing.
+                let refused = Failure::new(FailureKind::Denied, "no right to");
+                let refusals = [("dequeue".to_owned(), [refused].into())];
+                world.forge.state().refusals.extend(refusals);
+                leave();
+                assert!(queue().contains(&pr) && !queue().contains(&other));
+                assert!(told(&world).contains(": no right to"), "{}", told(&world));
+                leave();
+                assert!(!queue().contains(&pr));
+                let told = told(&world);
+                if merges {
+                    assert!(told.starts_with(&format!("too-late {other}: ")), "{told}");
+                    assert!(told.ends_with("but it had merged\n"), "{told}");
+                } else {
+                    assert_eq!(told, "");
+                }
+                let calls = world.forge.state().calls.len();
+                leave();
+                assert_eq!(world.forge.state().calls.len(), calls, "nothing is left");
+
+                // Where that record can't be read, nobody knows what is left.
+                fs::write(world.run.path("alone"), [0xff, 0xfe]).expect("damaged");
+                let table = world.run.table().expect("table");
+                let step = table.get("s1").expect("step");
+                leave_held(&world.run, &table, step).expect_err("unread");
+            }
+        }
+    }
+
     /// One that merged before the session took it out is told so, and one whose record can't
     /// be read is no PR that was never sent.
     #[test]

@@ -1146,6 +1146,11 @@ mod real_trees_tests {
         let [reviewed, head, main] = case.ids(["reviewed", "head", "main"]);
         assert_eq!(Recorded::bases(&main, &head).expect("bases").len(), 2);
         everywhere(case, ForgeKind::GitLab, &reviewed, &head, Want::Unread);
+        // No later look compares them either.
+        let stored = Stored::new();
+        let source = stored.source(case, ForgeKind::GitLab, &head);
+        let judged = first_same(&source, &[(reviewed, head)]);
+        assert_eq!(judged.map_err(|it| it.kind), Err(FailureKind::SeveralBases));
     }
 
     /// A round file may name anything as a head: a ref of the temporary

@@ -1,7 +1,9 @@
 //! The landing rules (section 6, The landing's course) on both forges.
 #[cfg(test)]
 pub(in crate::implement_epic_commands::tests) mod landing_rules_tests {
-    use super::super::{FakeWorkspace, World, block_on, check, names};
+    use super::super::{
+        FakeWorkspace, World, block_on, check, lifts_landing::lifts_landing_tests::at_call, names,
+    };
     use crate::implement_epic_commands::{
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
         land_check::land_check,
@@ -17,7 +19,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_rules_tests {
         settings::limits,
         table::{StateTable, Step, StepKind, StepState},
     };
-    use larch_test_support::CallHook;
+    use larch_test_support::{CallHook, FakePipeline};
 
     /// The reviewed head, the one the fake forge gives it with the base brought
     /// in, and another.
@@ -1149,6 +1151,64 @@ pub(in crate::implement_epic_commands::tests) mod landing_rules_tests {
             let lines = land_check(forge, &world.pace, run, "s1", &prs, &heads);
             let lines = block_on(lines).expect("check");
             assert!(lines[0].starts_with(line), "{lines:?}");
+        }
+    }
+
+    /// The target has a pipeline, and the change merged there had none: the first one of
+    /// this change may come late, and where none does, the landing goes on.
+    #[test]
+    fn a_landing_waits_for_a_pipeline_that_the_target_alone_shows() {
+        for late in [true, false] {
+            let (world, pr) = agreed(ForgeKind::GitLab, "target-alone");
+            let project = pr.split('!').next().expect("project").to_owned();
+            world.forge.script_checks(&project, HEAD, vec![Vec::new()]);
+            let mut state = world.forge.state();
+            state.contents.clear();
+            let settings = state.settings.get_mut(&project).expect("project");
+            settings.merge_without_checks = true;
+            let key = format!("{project}@{}", state.changes[&pr].base);
+            let ci = [Some(DefaultCi::default())].into();
+            state.default_ci.insert(key.clone(), ci);
+            (state.commit_changes).insert(key, vec![format!("{project}!99")]);
+            drop(state);
+            let (prs, heads) = (vec![pr.clone()], vec![HEAD.to_owned()]);
+            let began = world.pace.now();
+            let lines = land_check(
+                world.dyn_forge(),
+                &world.pace,
+                &world.run,
+                "s1",
+                &prs,
+                &heads,
+            );
+            let lines = block_on(lines).expect("check");
+            assert!(lines[0].starts_with("mergeable - "), "{lines:?}");
+            assert_eq!(world.pace.now() - began, 900);
+
+            if late {
+                let (forge, of) = (world.forge.clone(), pr.clone());
+                let comes = move || {
+                    let failed = vec![check("build", Conclusion::Failure)];
+                    forge.script_checks(&project, HEAD, vec![failed]);
+                    let pipeline = FakePipeline {
+                        change: of.clone(),
+                        project,
+                        sha: Some(HEAD.to_owned()),
+                        git_ref: "feature".to_owned(),
+                        ..FakePipeline::default()
+                    };
+                    forge.set_head_pipeline(&of, "70", pipeline);
+                };
+                // After two minutes.
+                at_call(&world.forge, "gating_ci", 4, Box::new(comes));
+            }
+            let lines = landed(&world);
+            let last = lines.last().expect("a line");
+            if late {
+                assert!(last.starts_with(&format!("red {pr} ")), "{lines:?}");
+            } else {
+                assert_eq!(last, "merged s1", "{lines:?}");
+            }
         }
     }
 }

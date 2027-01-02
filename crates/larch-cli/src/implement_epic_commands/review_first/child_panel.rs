@@ -684,7 +684,7 @@ impl<'a> Round<'a> {
         assignment: &Assignment,
         revisions: &[Revision],
     ) -> Result<(), String> {
-        let call = first_call(&self.place, finder, assignment);
+        let call = first_call(&self.place, finder, assignment, 1);
         let mut by = vec![call.clone()];
         if let Some(other) = self.panel.substitute(finder) {
             by.push(CallId {
@@ -767,7 +767,7 @@ impl<'a> Round<'a> {
             // Only the one with a stand-in has parts.
             let whole = Assignment::whole();
             let dir = keeper.conversation(&finder, &whole);
-            missed(&dir, &first_call(&self.place, &finder, &whole)).transpose()
+            missed(&dir, &first_call(&self.place, &finder, &whole, 1)).transpose()
         };
         let anyone = |one: &Reviewer| {
             given_up(one).map_or_else(
@@ -812,6 +812,7 @@ impl<'a> Round<'a> {
                 keeper: &self.keeper(&root),
                 place: &self.place,
                 finders: &self.finders(inputs)?,
+                part: 1,
                 division: Some(&inputs.fixed.division),
                 material: &Material {
                     scope: &scope,

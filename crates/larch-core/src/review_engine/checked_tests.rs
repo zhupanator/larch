@@ -497,7 +497,6 @@ new: 1";
                 older: None,
                 beside: None,
                 carried: std::collections::BTreeSet::new(),
-                unseen: None,
                 kept: false,
             }],
             known: Vec::new(),

@@ -2,12 +2,11 @@
 //! hand-back, computed from the round's records and never told by an agent.
 
 use super::{
-    epic_snapshot::{Snapshot, is_kept_private, map::Map},
-    grand_panel::facts_of,
+    epic_snapshot::map::Map,
     grand_review::{Findings, New, Reference, new_defects},
 };
 use crate::review_engine::{
-    claims::{Claim, Examined, Inventory, Proposal},
+    claims::{Coverage, Examined, Inventory, Proposal},
     ledger::Status,
     localizing::{defects, of_an_epic},
     record::{Record, RecordRef, write},
@@ -15,7 +14,10 @@ use crate::review_engine::{
     subject::{Assignment, Digest, FindingRef, Obligation, Party, Place, Severity, distinct},
 };
 use serde::{Deserialize, Serialize};
-use std::fmt;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 /// The result of one round.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -28,13 +30,14 @@ pub struct GrandResult {
     pub map: Digest,
     pub claims: RecordRef,
     pub settlement: RecordRef,
-    /// The obligations of the map, and those that were examined.
-    pub owed: usize,
+    /// What of the map was examined, of all that was on a reviewer's list.
     pub examined: usize,
-    /// The others: nobody could examine them, and each is a claim of the round. None
-    /// of them counts as met.
+    /// What was on a list, and nobody could examine. None of it counts as met.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unseen: Vec<Obligation>,
+    /// What was on no list. That is no gap: the children's reviews answer for it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unlisted: Vec<Obligation>,
     /// Those that the map calls a gap.
     pub gaps: usize,
     /// The defects confirmed, each once.
@@ -67,9 +70,9 @@ impl From<New> for Count {
     }
 }
 
-/// Everything that a round has to examine by `map`.
+/// Everything that `map` names.
 #[must_use]
-pub fn owed(map: &Map) -> Vec<Obligation> {
+pub fn named(map: &Map) -> Vec<Obligation> {
     let requirements = map.ledger.obligations.iter();
     let interfaces = map.interfaces.all().iter();
     (requirements.map(|it| Obligation::Requirement(it.id.clone())))
@@ -78,20 +81,30 @@ pub fn owed(map: &Map) -> Vec<Obligation> {
         .collect()
 }
 
-/// What of `map` none of `generic` examined, by the coverage of `inventory`.
-/// They are the generic reviewer and its stand-in: a specialist alone looks at
-/// its own side of an obligation.
+/// What was on a list of the search of `inventory`, and nobody could examine.
+///
+/// Each has what its reviewers missed. Where the generic reviewer or its stand-in had it, their
+/// word counts: a specialist alone looks at its own side.
 #[must_use]
-pub fn unexamined(map: &Map, inventory: &Inventory, generic: &[Party]) -> Vec<Obligation> {
-    let mut owed = owed(map);
-    owed.retain(|what| {
-        !inventory.coverage.iter().any(|one| {
-            one.what == *what
-                && generic.contains(&one.reviewer)
-                && matches!(one.result, Examined::Yes { .. })
-        })
+pub fn unseen<'a>(inventory: &'a Inventory, generic: &[Party]) -> Vec<(&'a Obligation, String)> {
+    let mut by_what: BTreeMap<&Obligation, Vec<&Coverage>> = BTreeMap::new();
+    for one in &inventory.coverage {
+        by_what.entry(&one.what).or_default().push(one);
+    }
+    let open = by_what.into_iter().filter_map(|(what, mut all)| {
+        if all.iter().any(|it| generic.contains(&it.reviewer)) {
+            all.retain(|it| generic.contains(&it.reviewer));
+        }
+        let mut missed = Vec::new();
+        for one in all {
+            match &one.result {
+                Examined::Yes { .. } => return None,
+                Examined::No { why } => missed.push(format!("{}: {why}", one.reviewer)),
+            }
+        }
+        Some((what, missed.join("; ")))
     });
-    owed
+    open.collect()
 }
 
 /// `inventory` with a claim for each obligation that `map` calls a gap: the driver
@@ -109,7 +122,7 @@ pub fn with_gaps(
     if gaps.is_empty() {
         return Ok(inventory);
     }
-    let texts: Vec<Raised> = gaps
+    let texts: Vec<(String, String)> = gaps
         .iter()
         .map(|one| {
             let looked = [&one.code_evidence, &one.test_evidence];
@@ -118,36 +131,13 @@ pub fn with_gaps(
                 "Situation: the epic demands: {}\nExpected: it is there, with its evidence\nActual: {}\nAssumption: the map of the epic is right about it. Its evidence: code {}; tests {}\n",
                 one.requirement, one.reason, looked[0], looked[1]
             );
-            (format!("requirement {}", one.id), text, None)
+            (format!("requirement {}", one.id), text)
         })
         .collect();
-    raised(
-        (map, "map", "An obligation of the epic is not met"),
-        inventory,
-        &texts,
-        before,
-    )
-}
-
-/// A claim of the command's own: its place, its text, and what nobody could examine.
-type Raised = (String, String, Option<Obligation>);
-
-/// Whether a claim on `what` stays on this machine: it is as private as the item.
-fn is_private(what: &Obligation) -> bool {
-    matches!(what, Obligation::Carried(id) if is_kept_private(id))
-}
-
-/// `inventory` with the claims `all` too, which the command reads off `map`.
-fn raised(
-    (map, assignment, title): (&Map, &str, &str),
-    inventory: Inventory,
-    all: &[Raised],
-    before: &[Inventory],
-) -> Result<Inventory, String> {
-    let (finder, assignment) = (Party::new("driver")?, Assignment::new(assignment)?);
     let record = Digest::of(&write(map)?);
+    let (finder, assignment) = (Party::new("driver")?, Assignment::new("map")?);
     let place = inventory.place.clone();
-    let raised = (1..).zip(all).map(|(number, (at, text, unseen))| Proposal {
+    let raised = (1..).zip(&texts).map(|(number, (at, text))| Proposal {
         from: FindingRef {
             place: place.clone(),
             finder: finder.clone(),
@@ -155,124 +145,15 @@ fn raised(
             number,
             record: record.clone(),
         },
-        title,
+        title: "An obligation of the epic is not met",
         at,
         text,
         older: None,
         beside: None,
-        carried: std::collections::BTreeSet::new(),
-        unseen: unseen.clone(),
-        kept: unseen.as_ref().is_some_and(is_private),
+        carried: BTreeSet::new(),
+        kept: false,
     });
     inventory.with(raised.collect(), before)
-}
-
-/// `inventory` with a claim for each obligation that all of `generic` who answered
-/// for it couldn't examine, or else those that none of them answered for.
-///
-/// Nobody can judge such a claim. Each negotiator may still see what it asks for, and
-/// otherwise it stays open, by [`still_unseen`].
-///
-/// # Errors
-/// As [`Inventory::with`].
-pub fn with_unseen(
-    (map, snapshot): (&Map, &Snapshot),
-    inventory: Inventory,
-    generic: &[Party],
-    before: &[Inventory],
-) -> Result<Result<Inventory, Vec<Obligation>>, String> {
-    let unseen = unexamined(map, &inventory, generic);
-    let answered = |what: &Obligation| {
-        let mut all = inventory.coverage.iter();
-        all.any(|it| it.what == *what && generic.contains(&it.reviewer))
-    };
-    let missing: Vec<_> = (unseen.iter())
-        .filter(|it| !answered(it))
-        .cloned()
-        .collect();
-    if !missing.is_empty() {
-        return Ok(Err(missing));
-    }
-    if unseen.is_empty() {
-        return Ok(Ok(inventory));
-    }
-    let even = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let texts: Vec<Raised> = (unseen.into_iter())
-        .map(|what| {
-            let (at, demands) = match &what {
-                Obligation::Requirement(id) => {
-                    let mut all = map.ledger.obligations.iter();
-                    let text = all.find(|it| it.id == *id).map(|it| it.requirement.as_str());
-                    let text = text.unwrap_or_default();
-                    (format!("requirement {id}"), format!("the epic demands: {text}"))
-                }
-                Obligation::Interface(name) => (
-                    format!("interface {name}"),
-                    format!("the producers and consumers of `{name}` have to agree"),
-                ),
-                Obligation::Carried(id) => {
-                    let facts = facts_of(snapshot, id).join("; ");
-                    (format!("item {id}"), format!("an earlier review handed on: {facts}"))
-                }
-            };
-            let said = inventory.coverage.iter().filter(|it| it.what == what);
-            let said: Vec<String> = said
-                .map(|it| match &it.result {
-                    Examined::No { why } => format!("{} could not: {why}", it.reviewer),
-                    Examined::Yes { evidence } => {
-                        let own: Vec<&str> =
-                            evidence.iter().map(|it| it.reference.as_str()).collect();
-                        format!("{} looked at its own side: {}", it.reviewer, own.join(", "))
-                    }
-                })
-                .collect();
-            let text = format!(
-                "Situation: {}\nExpected: somebody sees that it holds\nActual: no reviewer of the whole epic could examine it\nAssumption: {}\n",
-                even(&demands),
-                even(&said.join("; "))
-            );
-            (at, text, Some(what))
-        })
-        .collect();
-    let of = (
-        map,
-        "unseen",
-        "Nobody could examine an obligation of the epic",
-    );
-    raised(of, inventory, &texts, before).map(Ok)
-}
-
-/// The claims of what nobody has seen after the last of `rounds`, each with what it is
-/// about.
-///
-/// The rounds are all of a review so far, settled. One that a voice saw to hold was
-/// seen, and one that is repaired is a defect.
-#[must_use]
-pub fn still_unseen<'a>(rounds: &[&'a Inventory]) -> Vec<(&'a Obligation, &'a Claim)> {
-    let Some(last) = rounds.last() else {
-        return Vec::new();
-    };
-    let own = last.claims.iter().map(|it| (&last.place, &it.id));
-    let known = last
-        .known
-        .iter()
-        .map(|it| (&it.claim.place, &it.claim.claim));
-    let mut all = Vec::new();
-    for (place, id) in own.chain(known) {
-        let of = rounds.iter().find(|it| it.place == *place);
-        let Some((claim, of)) = of.and_then(|it| Some((it.claim(id)?, it))) else {
-            continue;
-        };
-        let left = of.routed().map_or_else(|_| Vec::new(), |it| it.left);
-        let own = left.iter().find(|it| it.claims.contains(id));
-        let is_open = own.is_some_and(|it| it.outcome.is_unseen());
-        if let Some(what) = claim.unseen.as_ref().filter(|_| is_open)
-            && !all.iter().any(|(it, _)| *it == what)
-        {
-            all.push((what, claim));
-        }
-    }
-    all
 }
 
 impl GrandResult {
@@ -313,17 +194,22 @@ impl GrandResult {
                 Severity::Blocking => confirmed.blocking += 1,
             }
         }
-        let owed = owed(map).len();
-        let unseen = unexamined(map, inventory, generic);
+        let unseen: Vec<Obligation> = unseen(inventory, generic)
+            .into_iter()
+            .map(|(what, _)| what.clone())
+            .collect();
+        let listed: BTreeSet<&Obligation> = inventory.coverage.iter().map(|it| &it.what).collect();
+        let mut unlisted = named(map);
+        unlisted.retain(|it| !listed.contains(it));
         let result = Self {
             place: settlement.place.clone(),
             snapshot: map.snapshot.clone(),
             map: Digest::of(&write(map)?),
             claims,
             settlement: RecordRef::of(settlement, &write(settlement)?),
-            owed,
-            examined: owed - unseen.len(),
+            examined: listed.len() - unseen.len(),
             unseen,
+            unlisted,
             gaps: map.ledger.summary().gaps,
             confirmed,
             new: new_defects(settlement).into(),
@@ -338,7 +224,8 @@ impl GrandResult {
 
 impl Record for GrandResult {
     const KIND: &'static str = "review-epic-result";
-    const VERSION: u32 = 1;
+    /// 2 since #10751: nobody owes all that the map names.
+    const VERSION: u32 = 2;
     type Id = Place;
 
     fn id(&self) -> Place {
@@ -348,29 +235,9 @@ impl Record for GrandResult {
     fn check(&self) -> Result<(), String> {
         distinct("a finding", &self.findings)?;
         of_an_epic(&self.place)?;
-        distinct("an unseen obligation", &self.unseen)?;
-        if self.examined + self.unseen.len() == self.owed {
-            return Ok(());
-        }
-        Err(format!(
-            "only {} of {} obligations were examined",
-            self.examined, self.owed
-        ))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{implement_epic::epic_snapshot::kept_private, review_engine::subject::ItemId};
-
-    /// Nobody could examine an item that is kept private: the claim stays here too.
-    #[test]
-    fn an_unseen_claim_is_as_private_as_its_item() {
-        let item = ItemId::new("s1.q1").expect("an item");
-        let private = kept_private(&item).expect("an item");
-        assert!(is_private(&Obligation::Carried(private)));
-        assert!(!is_private(&Obligation::Carried(item)));
-        assert!(!is_private(&Obligation::Requirement("r1".to_owned())));
+        distinct(
+            "an obligation that was not examined",
+            self.unseen.iter().chain(&self.unlisted),
+        )
     }
 }

@@ -61,7 +61,6 @@ mod review_engine_settling_tests {
             older: None,
             beside: None,
             carried: std::collections::BTreeSet::new(),
-            unseen: None,
             kept: false,
         }
     }
@@ -905,31 +904,6 @@ mod review_engine_settling_tests {
             played.asked[0].1.contains("- B021 src/f021.rs:1"),
             "others are named"
         );
-    }
-
-    /// What nobody could examine keeps its name, whatever else is called the same as it,
-    /// and only a voice that saw that it holds closes it (B604 of the final review).
-    #[test]
-    fn what_nobody_sees_stays_open_by_its_name() {
-        const UNSEEN: &str = "leave | slight | not seen: src/a.rs:1 doesn't tell";
-        let what = |name: &str| super::super::subject::Obligation::Requirement(name.to_owned());
-        let places = ["requirement R1", "requirement R2"];
-        let all = (1..).zip(places).map(|(number, at)| Proposal {
-            unseen: Some(what(at)),
-            ..proposal("child-generic", number, at, "Nobody could examine it")
-        });
-        let inventory = collect(all.collect());
-        for (second, open) in [(UNSEEN, [false, true]), (LEAVE, [false, false])] {
-            let played = play(&inventory, None, Vec::new(), &|ask, _| {
-                let own = if is_first(ask) { UNSEEN } else { second };
-                Some(format!(
-                    "B001 | {LEAVE}\nB002 | {own}\nB002 | SAME | B001 | one cause"
-                ))
-            });
-            let groups = &done(&played).groups;
-            let unseen: Vec<bool> = groups.iter().map(|it| it.outcome.is_unseen()).collect();
-            assert_eq!(unseen, open);
-        }
     }
 
     /// Contract 19: what lies beside the checked repairs starts nothing unless it is

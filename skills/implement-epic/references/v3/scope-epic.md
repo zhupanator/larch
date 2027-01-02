@@ -10,7 +10,7 @@
 
 ## The epic
 
-Each child's change was reviewed alone, if at all. `epic/carried.json` says what those reviews left: repairs that nobody checked, disagreements, open defects, and parts that nobody reviewed. Look there again. One that is kept private is only there when `assigned.md` lists it. Beside that, look for what only the whole shows: parts that disagree, a requirement that fell between two children, a recovery that works in each part and not in the whole, one fault made in several places.
+Each child's change was reviewed alone, if at all. Don't make that review again: look for what it couldn't see. `epic/carried.json` says what those reviews left: repairs that nobody checked, disagreements, open defects, and parts that nobody reviewed. Look there again. One that is kept private is only there when `assigned.md` lists it. Beside that, look for what only the whole shows: parts that disagree, a requirement that fell between two children, a recovery that works in each part and not in the whole, one fault made in several places.
 
 A bug counts when the epic's landed work introduces it, makes it reachable or makes it worse in the final trees, or leaves a requirement unmet. Later work of others is context. Read the code and the tests themselves: the map only says where to begin, and can be wrong. Follow at least one complete scenario through the final code, from its start to its end.
 
@@ -18,19 +18,21 @@ The patches of the landed changes are in `epic/changes/`. They show what changed
 
 ## Your areas
 
-You have these areas of the epic. `assigned.md` lists what the epic changed in them. Follow a call or a format out of them wherever it leads.
+You have these areas of the epic. `assigned.md` lists what the epic changed in them, and what to examine first. Follow a call or a format out of them wherever it leads, also into another area: nobody else has what lies between two.
 
-## The whole epic
+## After the list
 
-Others review its areas at the same time. You have all of it: read any area, and first what connects them. Beside your search, answer these with findings:
+When you have examined what `assigned.md` numbers, go on with the paths where an effect is severe: where work can be lost, something unreviewed or wrong merged, something private published, or a run stopped for good. Follow such a path through the code of every child that it crosses. Beside that, answer these with findings:
 
 - Does the epic do as a whole what it set out to do?
 - Does something now have two owners, or two implementations?
 - Is there structure that does harm? Name the case that goes wrong because of it.
 
+Nobody has to go through every requirement of the epic again.
+
 ## Only what was left out
 
-The search of this round is done, so don't make it again. An answer left out, or didn't show, what `assigned.md` lists. Examine these things alone, and report what is wrong with them.
+Your last answer left out, or didn't show, what `assigned.md` lists now. Don't make your search again, and don't repeat its findings. Examine these things alone, and report what is wrong with them.
 
 ## A later round
 
@@ -53,4 +55,4 @@ A number without its evidence counts as not examined.
 
 ## A selection
 
-What `assigned.md` numbers is a selection. The epic has more that belongs to your focus, and the generic reviewer examines all of it. So the list is no limit to your search: search by your focus over all areas, also in what isn't listed.
+What `assigned.md` numbers is a selection, the most important first. More of the epic belongs to your part, and nobody is assigned the rest. So the list is no limit to your search.

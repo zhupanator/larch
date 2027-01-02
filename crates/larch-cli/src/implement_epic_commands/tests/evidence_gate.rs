@@ -211,7 +211,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
 
     /// Protocol 3's first round of `step` read each of `prs` at its head and
     /// found nothing.
-    fn reviewed_clean(world: &World, step: &str, prs: &[(&str, &str)]) {
+    pub fn reviewed_clean(world: &World, step: &str, prs: &[(&str, &str)]) {
         phases_tests::larch_runs(3);
         fs::write(world.run.path("protocol"), "3\n").expect("protocol");
         let claims = clean(&place(&world.run.epic(), step, 1), prs);

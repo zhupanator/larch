@@ -20,7 +20,7 @@ use larch_core::{
         fell_short::{CHECK_WRONG, EVIDENCE, FellShort},
         forge::{ChangeRequest, ChangeState, RunForge},
         going_on::check_place,
-        grand_review::{Finding, Reference, named},
+        grand_review::{Finding, Reference, named, operation},
         handback::{Verdict, v2::parse_owner_v2},
         landed::merged_prs,
         repair_children::repaired_by,
@@ -75,8 +75,8 @@ pub(super) fn last_said(run: &Run, step: &Step) -> Result<Vec<FellShort>, String
         told.map_or_default(|it| it.fell_short.clone())
     };
     let mut all = of_repaired(run, step, of_found, Operation::fell_short)?;
-    let last = all.iter().map(|it| it.cycle).max();
-    all.retain(|it| Some(it.cycle) == last);
+    let last = all.iter().map(FellShort::order).max();
+    all.retain(|it| Some(it.order()) == last);
     Ok(all)
 }
 
@@ -110,7 +110,8 @@ pub(super) async fn refusal(
     if step.state == StepState::Done {
         return Ok(None);
     }
-    let Some(cycle) = last_said(run, step)?.first().map(|it| it.cycle) else {
+    let said = last_said(run, step)?;
+    let Some(last) = said.first() else {
         return Ok(None);
     };
     let file = run.step_dir(&step.name)?.join(EVIDENCE);
@@ -125,7 +126,10 @@ pub(super) async fn refusal(
         By::Words(_) if own_text::is_over(run, step)? => return Ok(None),
         By::Words(_) => "no PR is named".to_owned(),
         By::Change(change) => {
-            let place = check_place(&run.epic(), cycle);
+            let place = last.operation.map_or_else(
+                || check_place(&run.epic(), last.cycle),
+                |number| operation(&run.epic(), number),
+            );
             let frozen = folder(run).join(unit_name(&place.unit)).join(FROZEN);
             match had_landed(forge, run, &frozen, change).await? {
                 Some(false) => return Ok(None),
@@ -135,7 +139,8 @@ pub(super) async fn refusal(
         }
     };
     Ok(Some(format!(
-        "{found}: the check of the repairs of cycle {cycle} found this still open, and the issue or its private file says why. Repair what it names. Where that check is wrong, write your evidence to {} and hand back `done_by: {CHECK_WRONG}`",
+        "{found}: the {} found this still open, and the issue or its private file says why. Repair what it names. Where that check is wrong, write your evidence to {} and hand back `done_by: {CHECK_WRONG}`",
+        last.check(),
         file.display()
     )))
 }

@@ -102,6 +102,7 @@ mod own_text_tests {
                 // A check found it still open after the last repair.
                 fell_short: vec![FellShort {
                     cycle: 1,
+                    operation: None,
                     why: "it is there".to_owned(),
                 }],
             };

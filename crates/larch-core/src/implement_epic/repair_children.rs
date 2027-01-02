@@ -7,7 +7,6 @@
 
 use super::{
     already_done,
-    fell_short::FellShort,
     forge::Issue,
     going_on::Verified,
     grand_review::{Finding, Findings, Reference, Repair, named, repaired_in},
@@ -772,11 +771,12 @@ fn block(reference: &Reference, finding: &Finding, outlived: &[String], withheld
             "\nAn earlier repair didn't hold, {one}. The defect was found again after it. Find out why before you repair it anew.\n"
         );
     }
-    for FellShort { cycle, why } in &told.fell_short {
+    for one in &told.fell_short {
         let _ = write!(
             text,
-            "\nWhy it isn't met yet, by the check of the repairs of cycle {cycle}. What had landed before that check isn't enough:\n\n{}",
-            cited(why)
+            "\nWhy it isn't met yet, by the {}. What had landed before that check isn't enough:\n\n{}",
+            one.check(),
+            cited(&one.why)
         );
     }
     for case in &due.cases {

@@ -1138,7 +1138,7 @@ pub(super) mod epic_check_tests {
 
         // Given before the last check, or of another step.
         let old = question(&it.name, &it.issue, None);
-        let other = question("s9", &it.issue, Some(1));
+        let other = question("s9", &it.issue, Some("check of the repairs of cycle 1"));
         for (at, asks) in ["q3", "q4"].into_iter().zip([old, other]) {
             ask_once(it.run(), std::slice::from_ref(&it.name), &asks).expect("asked");
             it.answer(at, YES, &asks).expect("an answer");
@@ -1284,7 +1284,9 @@ pub(super) mod epic_check_tests {
         let [Action::Resolve(harms)] = due.as_slice() else {
             panic!("{due:?}");
         };
-        // Nobody knows what the review of the late child left, and that isn't well.
+        // Nobody knows what the review of the late child left, and that isn't well. It
+        // names whose review it was (#10476).
+        assert_eq!(harms[0].prs, ["a/app#13"]);
         let harms: Vec<&str> = harms.iter().map(|it| it.defect.as_str()).collect();
         assert_eq!(harms, ["late.no-remainder", "closing-late-1-R1-B001"]);
         assert_eq!(epic.checked(), ["done"]);

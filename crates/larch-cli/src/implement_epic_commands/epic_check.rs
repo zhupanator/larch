@@ -806,6 +806,12 @@ pub(super) fn left(
         all.extend(named_by(run, landing)?);
     }
     all.extend(rest);
+    for one in &mut all {
+        let own = works
+            .iter()
+            .filter(|(step, _)| one.step.as_deref() == Some(*step));
+        one.prs = own.map(|(_, pr)| (*pr).to_owned()).collect();
+    }
     // Two PRs of a step name the same.
     let mut seen = BTreeSet::new();
     all.retain(|it| seen.insert(it.id.clone()));

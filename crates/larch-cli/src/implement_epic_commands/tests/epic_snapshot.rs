@@ -180,6 +180,7 @@ pub(super) mod epic_snapshot_tests {
                     private: false,
                     findings: Vec::new(),
                     why: wrong.to_owned(),
+                    prs: Vec::new(),
                     older: false,
                 }],
             };
@@ -828,6 +829,7 @@ pub(super) mod epic_snapshot_tests {
         let item = |id: &str| Carried {
             id: ItemId::new(id).expect("an item"),
             step: None,
+            prs: Vec::new(),
             what: Handed::Named(id.to_owned()),
             demands: None,
         };

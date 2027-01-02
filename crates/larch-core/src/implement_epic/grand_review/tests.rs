@@ -871,6 +871,7 @@ mod told_tests {
                 private: false,
                 findings: Vec::new(),
                 why: "the tail is lost at 64 bytes".to_owned(),
+                prs: Vec::new(),
                 older: false,
             }],
         }

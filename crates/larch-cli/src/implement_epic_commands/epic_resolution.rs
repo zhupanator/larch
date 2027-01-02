@@ -64,7 +64,7 @@ use larch_core::{
         asking::files,
         call::{CallId, Duty},
         conversation::{ATTEMPTS, Launched},
-        localizing::as_name,
+        localizing::{as_name, project_in},
         panel::Panel,
         remedies::{Choice, Inventory, Landed, Open, Question, Weighed, chosen, plans},
         subject::{Digest, Party, Place, Revision, Unit},
@@ -310,6 +310,11 @@ pub(super) fn resolve_at(
     let now = through_outages(run, (cycle, &dir), WORK, pace, |before| {
         let (folder, moves) = (epic_snapshot::folder(run), relocating::moves(run)?);
         let (snapshot, map) = read(run, cycle, &moves)?;
+        let landed = landed::of_run(run)?.unwrap_or_default();
+        let searched = snapshot.revisions.iter().map(|it| it.project.clone());
+        // The epic can have gone into another one since that search.
+        let projects = searched.chain(landed.targets.into_iter().map(|it| it.project));
+        let projects: BTreeSet<String> = projects.collect();
         let job = Job {
             run,
             cycle,
@@ -318,6 +323,7 @@ pub(super) fn resolve_at(
             folder,
             snapshot,
             map,
+            projects: projects.into_iter().collect(),
             moves,
             panel: Panel::shipped()?,
             does,
@@ -405,6 +411,8 @@ struct Job<'a> {
     root: PathBuf,
     snapshot: Snapshot,
     map: Map,
+    /// Every project that the epic lands in.
+    projects: Vec<String>,
     moves: Vec<(String, String)>,
     panel: Panel,
     does: &'a Does<'a>,
@@ -428,6 +436,7 @@ impl Job<'_> {
             }
         }
         loop {
+            ledger = self.noted(ledger)?;
             ledger = self.discoveries(ledger)?;
             let state = ledger.state()?;
             if state.is_over() {
@@ -617,7 +626,7 @@ impl Job<'_> {
     /// What of `left` each project was told.
     fn open(&self, left: &[Left]) -> Result<Vec<Open>, String> {
         let read = self.records().read()?;
-        let (mut all, projects) = (Vec::new(), self.projects());
+        let mut all = Vec::new();
         for harm in left {
             if harm.findings.is_empty() {
                 // Whose check has it: that of late work, or of a cycle's repairs.
@@ -627,7 +636,7 @@ impl Job<'_> {
                 let repairs = repairs.into_iter().flat_map(|it| &it.repairs);
                 let mut prs: Vec<String> = repairs.flat_map(|it| it.prs.clone()).collect();
                 prs.extend(late.into_iter().flat_map(|it| it.prs.clone()));
-                all.extend(found_late(harm, &prs, &projects));
+                all.extend(found_late(harm, &prs, &self.projects));
                 continue;
             }
             for reference in &harm.findings {
@@ -647,12 +656,49 @@ impl Job<'_> {
         Ok(all)
     }
 
+    /// Take in each note in the docs that landed since: what its check found is of its
+    /// operation, and no later discovery.
+    fn noted(&self, mut ledger: Resolution) -> Result<Resolution, String> {
+        let mut told = Vec::new();
+        for due in ledger.state()?.due() {
+            let Due::Carry { operation, .. } = due else {
+                continue;
+            };
+            let Some(Ended::Documented(before)) = &operation.outcome else {
+                continue;
+            };
+            let steps = steps_of(self.run, operation.number)?;
+            let mut writes = before.clone();
+            for one in &mut writes {
+                if one.means == Means::Docs && one.there.is_err() {
+                    let now = self.docs(&steps, operation, &one.project)?;
+                    one.there = now.or_else(|_| one.there.clone());
+                }
+            }
+            if writes != *before {
+                told.push(Event::Documented {
+                    number: operation.number,
+                    writes,
+                });
+            }
+        }
+        if !told.is_empty() {
+            ledger = self.add(ledger, told)?;
+        }
+        Ok(ledger)
+    }
+
     /// Take in what the checks of late work found since.
     fn discoveries(&self, mut ledger: Resolution) -> Result<Resolution, String> {
         let all = late(self.run)?;
         for (at, one) in all.iter().enumerate().skip(taken_late(self.run)?) {
             for harm in &one.harms {
-                let open = found_late(harm, &one.prs, &self.projects());
+                let prs = if harm.prs.is_empty() {
+                    &one.prs
+                } else {
+                    &harm.prs
+                };
+                let open = found_late(harm, &one.prs, &self.projects);
                 let open = ledger.state()?.news(open);
                 if open.is_empty() {
                     continue;
@@ -663,7 +709,7 @@ impl Job<'_> {
                         // Nobody has said where it lies.
                         touches: BTreeSet::new(),
                     },
-                    change: match &one.prs[..] {
+                    change: match &prs[..] {
                         [only] if !harm.older => Some(only.clone()),
                         _ => None,
                     },
@@ -810,9 +856,11 @@ impl Job<'_> {
         own.map(text).collect()
     }
 
-    fn projects(&self) -> Vec<String> {
-        let all = self.snapshot.revisions.iter().map(|it| it.project.clone());
-        all.collect::<BTreeSet<_>>().into_iter().collect()
+    /// Those of its projects that the three read for a question.
+    fn projects_in(&self, frozen: &Frozen) -> Result<Vec<String>, String> {
+        let read = self.today(frozen)?;
+        let read: BTreeSet<String> = read.iter().filter_map(|it| project_in(&it.of)).collect();
+        Ok(read.into_iter().collect())
     }
 
     /// Have all `tasks` go on at the same time.
@@ -848,7 +896,7 @@ impl Job<'_> {
 
     /// Have the three judge what is left for a harm.
     fn weigh(&self, asking: &Asking<'_>, calls: &Calls<'_>) -> Result<Said, String> {
-        let (criteria, projects) = (self.criteria(), self.projects());
+        let (criteria, projects) = (self.criteria(), self.projects_in(&asking.frozen)?);
         let question = Question {
             harm: &asking.series.name,
             open: &asking.open,
@@ -1152,7 +1200,7 @@ impl Job<'_> {
             let before = past(&self.records().before(Some(&place))?)?;
             let before: Vec<_> = before.into_iter().flat_map(|it| it.findings).collect();
             let owing = renamed(owing, since)?;
-            let events = owing.events(number, told, &before, (state, &self.projects()))?;
+            let events = owing.events(number, told, &before, (state, &self.projects))?;
             return Ok(Said::Events(events));
         }
     }
@@ -1207,7 +1255,12 @@ impl Job<'_> {
         carried: &mut Carried,
     ) -> Result<Option<Vec<Step>>, String> {
         let steps = steps_of(self.run, operation.number)?;
-        let Some(handed) = operation.children(&self.epic, &self.reviewed())? else {
+        let mut read = self.reviewed();
+        let known: Vec<String> = read.iter().map(|it| it.of.clone()).collect();
+        // A project that no search read stands as the three read it.
+        let new = operation.read.iter().filter(|it| !known.contains(&it.of));
+        read.extend(new.cloned());
+        let Some(handed) = operation.children(&self.epic, &read)? else {
             return Ok(Some(steps));
         };
         if steps.len() > handed.findings.len() {
@@ -1217,7 +1270,7 @@ impl Job<'_> {
         let reviewed = Reviewed {
             place: &handed.grouping.place,
             all: &handed.findings,
-            projects: &self.projects(),
+            projects: &self.projects,
             // An operation counts on no repair of a cycle.
             searched: &Searched::default(),
         };
@@ -1489,8 +1542,8 @@ impl Job<'_> {
         }
         let mut text = String::new();
         with_forge(&self.epic, async |forge, _| {
-            for project in self.projects() {
-                let open = forge.open_issues(&project).await;
+            for project in &self.projects {
+                let open = forge.open_issues(project).await;
                 let open = open.map_err(|why| format!("{project}: {why}"))?;
                 for one in self.left_before(forge, &open).await? {
                     let _ = writeln!(text, "- {}: {}", one.reference, one_line(&one.title));
@@ -1517,7 +1570,7 @@ impl Job<'_> {
     ) -> Result<Result<String, String>, String> {
         let own = (self.epic.as_str(), project);
         let marker = one.marker(&progress::epic_in_review(self.run)?);
-        let (title, body) = one.issue(series, own, &self.projects(), &marker)?;
+        let (title, body) = one.issue(series, own, &self.projects, &marker)?;
         let open = match forge.open_issues(project).await {
             Ok(open) => open,
             Err(why) => return Ok(Err(outstanding("its issues can't be read", &why))),
@@ -1569,7 +1622,7 @@ impl Job<'_> {
             )));
         };
         let issue = step.issue.as_deref().unwrap_or("-");
-        if !step.state.is_finished() {
+        if !step.state.is_finished() && !step.state.is_landed() {
             return Ok(Err(format!("{issue} is under way")));
         }
         let prs = self.prs_of(std::slice::from_ref(step))?;

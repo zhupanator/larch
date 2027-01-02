@@ -105,7 +105,6 @@ impl Operation {
             return all;
         }
         let own = self.targets.iter().filter(|it| it.project == project);
-        let own = own.filter(|it| !it.unworded);
         let told = own.filter_map(|it| it.finding.told.as_ref());
         for one in told.flat_map(|it| &it.fell_short) {
             if !all.contains(one) {
@@ -182,15 +181,17 @@ impl Operation {
                     all.join("\n")
                 }
             };
-            let (required, proof) = if self.choice == Choice::Document {
+            let (required, proof, cases) = if self.choice == Choice::Document {
                 (
                     "The docs name the effect and what a user can do".to_owned(),
                     "The text says both, at a place where users of the part look".to_owned(),
+                    Vec::new(),
                 )
             } else {
                 (
                     each(|it| &it.required, "The change is made as the repair says"),
                     each(|it| &it.proof, "A test that fails without the change"),
+                    cases(&own),
                 )
             };
             let finding = Finding {
@@ -206,7 +207,7 @@ impl Operation {
                         severity: severity(&self.targets),
                         failure: each(|it| &it.failure, part.title),
                         required,
-                        cases: Vec::new(),
+                        cases,
                         proof,
                         evidence: own.iter().flat_map(|it| it.evidence.clone()).collect(),
                     },
@@ -641,11 +642,12 @@ impl Owing {
     }
 }
 
-/// The defect `harm` that a check found in the change of `prs`, for each of their
-/// projects. Its words are for all of `projects`: where there are several, none is
-/// told them.
+/// The defect `harm` that a check found in the change of `prs`, or of those of them that
+/// it came with, for each of their projects. Its words are for all of `projects`: where
+/// there are several, none is told them.
 #[must_use]
 pub fn found_late(harm: &Harm, prs: &[String], projects: &[String]) -> Vec<Open> {
+    let prs = if harm.prs.is_empty() { prs } else { &harm.prs };
     let mut of: BTreeSet<&str> = prs.iter().filter_map(|it| project_of(it)).collect();
     if of.is_empty() {
         // Nobody can tell which, and it must not get lost.
@@ -680,6 +682,19 @@ pub fn found_late(harm: &Harm, prs: &[String], projects: &[String]) -> Vec<Open>
         },
     });
     each.collect()
+}
+
+/// The cases that all of `own` name. What names none has its failure for one.
+fn cases(own: &[&Due]) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    if own.iter().any(|it| !it.cases.is_empty()) {
+        for case in own.iter().flat_map(|it| it.all_cases()) {
+            if !all.contains(case) {
+                all.push(case.clone());
+            }
+        }
+    }
+    all
 }
 
 /// The findings that the child of operation `number` in `project` repairs.

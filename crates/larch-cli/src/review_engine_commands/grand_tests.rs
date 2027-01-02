@@ -886,6 +886,7 @@ pub mod review_engine_grand_tests {
             demands: None,
             id: ItemId::new("s1.gap.child-generic.whole").expect("id"),
             step: Some("s1".to_owned()),
+            prs: Vec::new(),
             what: Handed::Gap(Gap {
                 reviewer: party("child-generic"),
                 assignment: assignment("whole"),
@@ -1012,6 +1013,7 @@ pub mod review_engine_grand_tests {
             demands: None,
             id: ItemId::new("s1.q3").expect("id"),
             step: Some("s1".to_owned()),
+            prs: Vec::new(),
             what: Handed::Named("unread:q3".to_owned()),
         }];
         let files = material(&snapshot, &map, &BTreeMap::new()).expect("files");

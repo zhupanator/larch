@@ -4,19 +4,22 @@
 #[cfg(test)]
 pub(super) mod lift_carry_tests {
     use super::super::{
-        World, in_turn, lines,
+        World,
+        evidence_gate::evidence_gate_tests::reviewed_clean,
+        in_turn, lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
         names,
     };
     use crate::implement_epic_commands::{
         Run, WaitingAddArgs,
-        lift_carry::{LiftCarryArgs, lift_carry},
+        lift_carry::{Bare, LiftCarryArgs, lift_carry},
         programs::set_test_programs,
         steps::waiting_add,
     };
     use clap::Parser;
     use larch_core::implement_epic::{
         forge::ForgeKind,
+        identity::{ObjectSource, Target},
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::{RecordedGit, RunFolder, git, prepared, recorded_merge};
@@ -370,6 +373,26 @@ pub(super) mod lift_carry_tests {
         }
     }
 
+    /// #10476: a review of protocol 3 writes none of those files. Its own record says what
+    /// its reviewers read, and that nothing serious is open.
+    #[test]
+    fn under_protocol_three_the_record_of_the_review_carries_a_lift() {
+        for (kind, is_read) in in_turn([true, false]) {
+            let (world, repos, to, pr) = conflicted(kind);
+            let dir = world.run.step_dir("s1").expect("dir");
+            fs::create_dir_all(&dir).expect("folder");
+            let read = if is_read { &to } else { &repos.from };
+            reviewed_clean(&world, "s1", &[(&pr, read)]);
+            let printed = carry(&world.run.dir, &pr, &repos.from, &to);
+            if is_read {
+                assert!(printed[0].ends_with(": carried"), "{printed:?}");
+            } else {
+                let why = format!(": not carried: no reviewer of the step has read {to}");
+                assert!(printed[0].ends_with(&why), "{printed:?}");
+            }
+        }
+    }
+
     /// Acceptance 5: a reworded PR commit does not carry, and the fresh
     /// question bound to the new head names the record.
     #[test]
@@ -467,5 +490,16 @@ pub(super) mod lift_carry_tests {
             )]
         );
         assert!(!world.run.dir.join("steps/s1/carry-1.txt").exists());
+
+        // #10476: a target project that can't be read says nothing of the head.
+        let source = ObjectSource {
+            url: repos.served.display().to_string(),
+            head_ref: head_ref(kind).to_owned(),
+            target: Target::Branch("main".to_owned()),
+        };
+        let bare = Bare::fetch(&source).expect("a bare clone");
+        assert_eq!(bare.find(&gone), Ok(None));
+        fs::rename(&repos.served, repos.work.join("away")).expect("moved");
+        assert!(bare.find(&gone).is_err());
     }
 }

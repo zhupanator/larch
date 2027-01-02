@@ -765,6 +765,7 @@ mod going_on_tests {
             severity: Severity::Blocking,
             findings: Vec::new(),
             why: "nobody checked it".to_owned(),
+            prs: Vec::new(),
             older: false,
         }
     }
@@ -818,6 +819,7 @@ mod going_on_tests {
             severity: Severity::Blocking,
             findings: Vec::new(),
             why: "it loses a page".to_owned(),
+            prs: Vec::new(),
             older: false,
         };
         let checked = LateChecked {

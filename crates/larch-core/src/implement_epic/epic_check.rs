@@ -267,6 +267,7 @@ pub(super) fn left_harms(left: &[Carried], verdicts: &[Verdict]) -> Result<Vec<H
             private: is_kept_private(&one.id) || is_private(&why, []),
             findings: Vec::new(),
             why,
+            prs: one.prs.clone(),
             older: false,
         });
     }
@@ -554,6 +555,7 @@ impl From<Confirmed> for Harm {
             private: of.private,
             findings: Vec::new(),
             why: format!("{}\nRequired: {}", of.due.failure, of.due.required),
+            prs: Vec::new(),
             older: of.older,
         }
     }

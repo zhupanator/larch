@@ -6,6 +6,7 @@ mod resolution_tests {
         implement_epic::{
             epic_check::Confirmed,
             epic_snapshot::{Carried, Handed, TreePath, kept_private, map::Kind},
+            fell_short::said,
             grand_review::{Finding, Findings, Reference, Repair, Told},
         },
         review_engine::{
@@ -270,6 +271,82 @@ mod resolution_tests {
         run.add(run.check(number, true, &[]));
         assert!(run.state().is_over());
         assert!(run.series("h1").history().contains("landed and failed"));
+    }
+
+    fn branches() -> Vec<Revision> {
+        let commit = |it: &str| Commit::new(&it.repeat(40)).expect("commit");
+        vec![Revision {
+            of: "acme~app@main".to_owned(),
+            base: commit("a"),
+            head: commit("b"),
+        }]
+    }
+
+    /// #10476: whoever makes the next remedy reads what the check of the last one said, and
+    /// so does whoever chooses it.
+    #[test]
+    fn what_a_check_of_a_remedy_said_goes_to_the_next_one() {
+        let word = |why: &str| {
+            let mut run = Run::new(&[harm("H", &["a"])]);
+            for choice in [Choice::Repair, Choice::Smaller] {
+                let number = run.choose("h1", Some(choice));
+                let mut checked = run.check(number, false, &[]);
+                if let Event::Checked { conditions, .. } = &mut checked {
+                    conditions[0].why = format!("{why} {number}");
+                }
+                run.add(checked);
+            }
+            run
+        };
+        let mut run = word("the page is still lost");
+        let why = "The check of operation 2 of the resolution found it not met:\n\n> the page is still lost 2\n";
+        let state = run.state();
+        let [Due::Ask { open, .. }] = &state.due()[..] else {
+            panic!("a choice is due");
+        };
+        let told = open[0].finding.told.as_ref().expect("its text");
+        assert!(said(&told.fell_short).contains(why));
+        run.choose("h1", Some(Choice::Off));
+        let own = run.series("h1").operations.pop().expect("the third");
+        let handed = own.children("acme/app#7", &branches()).expect("children");
+        let handed = handed.expect("a change");
+        let told = handed.findings[0].findings[0]
+            .told
+            .as_ref()
+            .expect("its text");
+        assert!(said(&told.fell_short).contains(why), "{told:?}");
+        assert!(!handed.findings[0].findings[0].private);
+
+        // Words about security, or about another project, make the defect private.
+        let run = word("the token is leaked to an attacker");
+        assert!(run.series("h1").harm.open[0].finding.private);
+    }
+
+    /// #10476: a child of a remedy is told the cases that its condition covers.
+    #[test]
+    fn a_remedy_covers_the_cases_of_its_harm() {
+        let mut one = harm("H", &["a"]);
+        one.open.push(open("I"));
+        let told = one.open[0].finding.told.as_mut().expect("its text");
+        told.due.cases = vec!["a stop in the middle".to_owned()];
+        for (best, want) in [
+            (
+                Some(Choice::Repair),
+                &["a stop in the middle", "it fails"][..],
+            ),
+            (None, &[][..]),
+        ] {
+            let mut run = Run::new(std::slice::from_ref(&one));
+            run.choose("h1", best);
+            let own = run.series("h1").operations.pop().expect("the first");
+            let handed = own.children("acme/app#7", &branches()).expect("children");
+            let handed = handed.expect("a change");
+            let told = handed.findings[0].findings[0]
+                .told
+                .as_ref()
+                .expect("its text");
+            assert_eq!(told.due.cases, want);
+        }
     }
 
     #[test]
@@ -948,6 +1025,7 @@ mod resolution_tests {
         let left = Carried {
             id: ItemId::new("s1.no-remainder").expect("item"),
             step: Some("s1".to_owned()),
+            prs: Vec::new(),
             what: Handed::Named("nobody knows".to_owned()),
             demands: None,
         };

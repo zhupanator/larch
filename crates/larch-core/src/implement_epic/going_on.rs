@@ -219,6 +219,10 @@ pub struct Harm {
     /// In words for the whole epic. They can name any of its projects, so none is
     /// told them as they are.
     pub why: String,
+    /// The PRs that it came with, where only some of those that were checked can have
+    /// brought it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prs: Vec<String>,
     /// A focused check found it, and it is older than what was checked.
     #[serde(default)]
     pub older: bool,
@@ -687,6 +691,7 @@ impl Review<'_> {
                     private,
                     findings: vec![reference],
                     why,
+                    prs: Vec::new(),
                     older: false,
                 });
             }

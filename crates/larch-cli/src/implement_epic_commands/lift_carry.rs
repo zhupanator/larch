@@ -16,7 +16,7 @@ use super::{
     binding::with_forge,
     bindings,
     cleaning::CLONES,
-    clone, locks,
+    clone, evidence_gate, locks,
     merge_target::change_and_url,
     programs,
     restricting::DIRECTORY,
@@ -37,7 +37,7 @@ use larch_core::{
         identity::{ObjectSource, Target, head_ref},
         is_token,
         landed::{FileChange, LandedGit},
-        lift_carry::{CarryGit, Decision, after_check, decide},
+        lift_carry::{CarryGit, after_check, decide},
         operator_answers::Carry,
         reviewed::HandMerge,
         same::{self, Verdict},
@@ -72,6 +72,8 @@ pub struct LiftCarryArgs {
 
 /// Most commits of one PR the own-commit walk reads.
 const OWN_LIMIT: usize = 10_000;
+/// What git says of a commit that the other side hasn't got, or gives to nobody.
+const NO_COMMIT: [&str; 2] = ["not our ref", "unadvertised object"];
 
 /// How many commits of a history are read at once: each read opens the
 /// repository anew.
@@ -303,21 +305,30 @@ impl Bare {
         GixRepository::open_ignoring_environment(&self.dir).map_err(text)
     }
 
-    /// A commit the clone holds, as a full id; else one more fetch of it
-    /// by its id, which a forge may serve for a head no ref names now.
+    /// [`Self::find`], where it makes no difference why a commit can't be read.
     pub(super) fn read(&self, commit: &str) -> Option<String> {
-        let resolve = || {
-            self.repository()
-                .ok()?
-                .resolve_revision(&Revision::new(format!("{commit}^{{commit}}")))
-                .ok()
-                .map(|id| id.to_hex())
-        };
-        resolve().or_else(|| {
-            self.fetch_ref(commit, &format!("refs/larch/{commit}"))
-                .ok()?;
-            resolve()
-        })
+        self.find(commit).ok().flatten()
+    }
+
+    /// A commit the clone holds, as a full id; else one more fetch of it
+    /// by its id, which a forge may serve for a head no ref names now. `None`
+    /// where the forge says that it hasn't got it.
+    ///
+    /// # Errors
+    /// A clone or a forge that can't be read: nobody knows whether it is there.
+    pub(super) fn find(&self, commit: &str) -> Result<Option<String>, String> {
+        let repository = self.repository()?;
+        let revision = Revision::new(format!("{commit}^{{commit}}"));
+        if let Ok(id) = repository.resolve_revision(&revision) {
+            return Ok(Some(id.to_hex()));
+        }
+        match self.fetch_ref(commit, &format!("refs/larch/{commit}")) {
+            Ok(()) => {}
+            Err(why) if NO_COMMIT.iter().any(|it| why.contains(it)) => return Ok(None),
+            Err(why) => return Err(why),
+        }
+        let id = self.repository()?.resolve_revision(&revision);
+        id.map(|id| Some(id.to_hex())).map_err(text)
     }
 }
 
@@ -715,13 +726,9 @@ pub(super) fn resolved_paths(
     Ok(paths.into_iter().collect())
 }
 
-/// Rule 4: `checks same` gives `same` from `from` to `to`, else the one
-/// check after agreement completed at `to` with no blocking finding open.
-fn checked(bare: &Bare, step_dir: &Path, target: &str, from: &str, to: &str) -> Option<String> {
-    let judged = LocalGit::open(&bare.dir).and_then(|git| same::judge(&git, target, from, to));
-    if judged == Ok(Verdict::Same) {
-        return None;
-    }
+/// Rule 4 under protocol 2, where `checks same` gives no `same`: the one check after
+/// agreement completed at `to` with no blocking finding open.
+fn checked(step_dir: &Path, to: &str) -> Option<String> {
     let files = settle_files(step_dir).and_then(|mut files| {
         // `settle` reads no `exhausted-<m>.md`; rule 4 must.
         for name in super::file_names(step_dir) {
@@ -834,19 +841,23 @@ fn carry_to(
         to: to.to_owned(),
         not_carried: None,
     };
-    let (Some(from), Some(to)) = (bare.read(from), bare.read(to)) else {
+    let (Some(from), Some(to)) = (bare.find(from)?, bare.find(to)?) else {
         line.not_carried = Some("a head can't be read from the target project".to_owned());
         return Ok((line, None));
     };
     let git = BareGit::open(&bare)?;
     let target_commit = git.id("refs/larch/target")?.to_hex();
     let decision = decide(&git, &target_commit, &from, &to, || {
-        checked(&bare, &step_dir, &target_commit, &from, &to)
-    })
-    .unwrap_or_else(|why| Decision {
-        range_diff: String::new(),
-        not_carried: Some(why),
-    });
+        let judged =
+            LocalGit::open(&bare.dir).and_then(|git| same::judge(&git, &target_commit, &from, &to));
+        if judged == Ok(Verdict::Same) {
+            None
+        } else if run.protocol() == Ok(3) {
+            evidence_gate::unread_at(run, step, pr, &to)
+        } else {
+            checked(&step_dir, &to)
+        }
+    })?;
     line.not_carried = decision.not_carried;
     let record = format!("{line}\n{}", decision.range_diff);
     let path = write_record(&step_dir, &record)?;

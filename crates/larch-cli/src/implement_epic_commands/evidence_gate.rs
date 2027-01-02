@@ -457,6 +457,23 @@ fn agreed(run: &Run, step: &Step) -> Result<Result<Agreed, String>, String> {
     Ok(agreed_in(run, step, &run.step_dir(&step.name)?))
 }
 
+/// Why the review of `step` doesn't show that a reviewer read `pr` at `head`, and that
+/// nothing serious is open there. `None` where it does.
+pub(super) fn unread_at(run: &Run, step: &str, pr: &str, head: &str) -> Option<String> {
+    let place = remainders::place(run, step, 1);
+    let agreed = run
+        .step_dir(step)
+        .and_then(|dir| Child::load(&dir, &place)?.history(Agreed::of));
+    match agreed {
+        Err(why) => Some(why),
+        Ok(it) => {
+            let is_read = |it: &Revision| it.of == pr && it.head.as_str() == head;
+            let is_there = it.reviewed.iter().any(is_read);
+            (!is_there).then(|| format!("no reviewer of the step has read {head}"))
+        }
+    }
+}
+
 /// [`agreed`], by the step's directory `dir` of this run or an earlier one.
 fn agreed_in(run: &Run, step: &Step, dir: &Path) -> Result<Agreed, String> {
     let first = Place {

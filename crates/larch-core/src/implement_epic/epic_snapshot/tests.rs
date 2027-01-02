@@ -1147,6 +1147,7 @@ After the list.
             private,
             findings: Vec::new(),
             why: "it is slow".to_owned(),
+            prs: Vec::new(),
             older: false,
         };
         let mut carried = vec![unknown_rest("s1").expect("an item")];
@@ -1267,6 +1268,7 @@ After the list.
         let of = |it: LastRepair| Carried {
             id: ItemId::new("s1.q3").expect("an item"),
             step: None,
+            prs: Vec::new(),
             what: Handed::Repair(it),
             demands: None,
         };
@@ -1343,6 +1345,7 @@ After the list.
             let item = Carried {
                 id: ItemId::new("s1.q3").expect("an item"),
                 step: None,
+                prs: Vec::new(),
                 what: Handed::Named(fact.to_owned()),
                 demands: None,
             };

@@ -10,8 +10,15 @@
 
 pub mod carrying;
 
-use super::{epic_snapshot::map::Interface, grand_review::operation, table::reference_step};
+use super::{
+    epic_snapshot::map::Interface,
+    fell_short::{FellShort, is_kept},
+    grand_review::operation,
+    phases::LIMIT,
+    table::reference_step,
+};
 use crate::review_engine::{
+    localizing::project_in,
     record::Record,
     remedies::{Choice, Landed, Open, Weighed, chosen, plans},
     subject::{ItemId, Place, Revision, Severity, Unit, distinct, filled},
@@ -247,6 +254,9 @@ pub enum Due<'a> {
     },
 }
 
+/// What a project is told a check said of a defect whose words are for the whole epic.
+const UNWORDED: &str = "What the check said is for the whole epic, so it isn't told here";
+
 /// So many further children may write the notes of one harm.
 const REPLACED: u8 = 2;
 
@@ -438,6 +448,33 @@ impl Series {
             &mut self.did
         };
         open.extend(harm.open.iter().cloned());
+    }
+
+    /// Keep with each defect what the check of operation `number` said of it in `failed`:
+    /// the next remedy starts from there.
+    fn fell_short(&mut self, number: u16, failed: &[&Held]) {
+        let read = self.operations.iter().filter(|it| it.number == number);
+        let projects = read.flat_map(|it| &it.read);
+        let projects: Vec<String> = projects.filter_map(|it| project_in(&it.of)).collect();
+        for held in failed {
+            let mut is_private = held.private;
+            let own = self.harm.open.iter_mut();
+            for one in own.filter(|it| it.key() == (&held.defect, &held.project)) {
+                let why = if one.unworded { UNWORDED } else { &held.why };
+                is_private |= is_kept(why, &held.project, &projects);
+                if let Some(told) = &mut one.finding.told {
+                    told.fell_short.push(FellShort {
+                        cycle: LIMIT,
+                        operation: Some(number),
+                        why: why.to_owned(),
+                    });
+                }
+            }
+            let own = self.harm.open.iter_mut();
+            for one in own.filter(|it| *it.key().0 == held.defect) {
+                one.finding.private |= is_private;
+            }
+        }
     }
 
     /// Whether nothing more happens to operation `at` and to what it did.
@@ -972,8 +1009,9 @@ impl State {
             return Ok(());
         }
         series.spent.insert(choice, "tried".to_owned());
-        let is_own = |it: &Open| series.harm.open.iter().any(|one| one.key() == it.key());
-        series.left = open.into_iter().filter(is_own).collect();
+        series.fell_short(*number, &failed);
+        let is_left = |it: &&Open| open.iter().any(|one| one.key() == it.key());
+        series.left = (series.harm.open.iter().filter(is_left).cloned()).collect();
         if !regressions.is_empty() {
             series.stage = Stage::Recover;
         } else if !series.left.is_empty() {

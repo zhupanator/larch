@@ -35,7 +35,7 @@ mod grand_resolution_tests {
             going_on::{Condition, Harm, LateChecked, Verified, late_place},
             grand_review::{Finding, Findings, New, operation},
             grants::{Grant, render_grants},
-            landed::{How, Landed, Landing, Paths, Sure},
+            landed::{How, Landed, Landing, Paths, Sure, Target},
             operator_answers::{Answered, Bound, render_answered, render_bound},
             phases::Phase,
             repair_children::{repaired_by, traced},
@@ -147,6 +147,8 @@ mod grand_resolution_tests {
         settings: Settings,
         /// How many of the next calls fail.
         away: Mutex<usize>,
+        /// The branches of projects that the epic went into since its last search.
+        since: Vec<Revision>,
     }
 
     /// The description of `epic` holds the state of its run already.
@@ -182,6 +184,7 @@ mod grand_resolution_tests {
                 froze: Mutex::default(),
                 settings: Settings::default(),
                 away: Mutex::default(),
+                since: Vec::new(),
             }
         }
 
@@ -204,6 +207,7 @@ mod grand_resolution_tests {
                 private: false,
                 findings: Vec::new(),
                 why: why.to_owned(),
+                prs: Vec::new(),
                 older: false,
             };
             let folder = epic_snapshot::folder(&self.epic.world.run);
@@ -255,7 +259,18 @@ mod grand_resolution_tests {
 
         fn revisions(&self) -> Vec<Revision> {
             let own = self.snapshot.revisions.iter();
-            own.map(Pinned::revision).collect()
+            let own = own.map(Pinned::revision);
+            own.chain(self.since.iter().cloned()).collect()
+        }
+
+        /// Change what the check `number` of late work has on record.
+        fn rewrites(&self, number: u8, change: impl FnOnce(&mut LateChecked)) {
+            let folder = epic_snapshot::folder(&self.epic.world.run);
+            let own = folder.join(format!("@closing.late-{number}/outcome.json"));
+            let text = fs::read_to_string(&own).expect("text");
+            let mut done: LateChecked = read("outcome.json", &text).expect("a check");
+            change(&mut done);
+            fs::write(own, write(&done).expect("text")).expect("outcome");
         }
 
         fn state(&self) -> State {
@@ -1771,12 +1786,7 @@ none
             fs::create_dir_all(&dir).expect("folder");
             fs::write(dir.join(TRANSFER_FILE), made).expect("transfer");
             play.found("late-1-R1-B001", &[n.app], LOST);
-            let folder = epic_snapshot::folder(&play.epic.world.run);
-            let own = folder.join("@closing.late-2/outcome.json");
-            let text = fs::read_to_string(&own).expect("text");
-            let mut done: LateChecked = read("outcome.json", &text).expect("a check");
-            done.harms[0].private = true;
-            fs::write(own, write(&done).expect("text")).expect("outcome");
+            play.rewrites(2, |it| it.harms[0].private = true);
             for _ in 0..2 {
                 play.job().expect("grand-resolve");
             }
@@ -1972,6 +1982,89 @@ none
             play.play();
             assert_eq!(play.series("l2").change, None);
             assert_eq!(play.went("l2"), [(Choice::Document, "told")]);
+        }
+    }
+
+    /// #10476: what a review left is of its own step's PRs, and the check that read others
+    /// along with them takes back none of those.
+    #[test]
+    fn what_a_review_left_is_of_its_own_change() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.wants = Box::new(|_, _| "");
+            let play = Play::new(kind, script);
+            play.play();
+            let n = play.names();
+            play.found("closing-late-1-R1-B001", &[n.app, n.lib], LOST);
+            let own = play.pr(n.app, 31);
+            play.rewrites(1, |it| it.harms[0].prs = vec![own.clone()]);
+            play.job().expect("grand-resolve");
+            let series = play.series("l1");
+            assert_eq!(series.change, Some(own));
+            let of: Vec<&str> = (series.harm.open.iter()).map(|it| &*it.project).collect();
+            assert_eq!(of, [n.app]);
+        }
+    }
+
+    /// #10476: a defect of the note that a child wrote in the docs belongs to the harm
+    /// that the note tells of, though nobody had taken in that the note is there.
+    #[test]
+    fn a_defect_of_a_note_that_landed_just_now_is_no_discovery() {
+        for kind in KINDS {
+            let mut script = Script::new();
+            script.wants = Box::new(|_, _| "");
+            let play = Play::new(kind, script);
+            let n = play.names();
+            let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            let step = first_child(&play);
+            let pr = play.own_pr(1, &step);
+            let forge = &play.epic.world.forge;
+            forge.add_change(&pr, "docs", HEAD);
+            forge.state().changes.get_mut(&pr).expect("a PR").state = ChangeState::Merged;
+            play.set(&step.name, StepState::Merged, std::slice::from_ref(&pr));
+            play.found("closing-late-2-R1-B001", &[n.app], LOST);
+            play.rewrites(2, |it| it.prs = vec![pr]);
+            play.job().expect("grand-resolve");
+            let all = play.state().series.expect("an inventory");
+            let names: Vec<&str> = all.iter().map(|it| &*it.name).collect();
+            assert_eq!(names, ["h1"]);
+            play.play();
+            let told = (Choice::Document, "told");
+            assert_eq!(play.went("h1"), [told, told]);
+        }
+    }
+
+    /// #10476: the epic can go into another project after its last search.
+    #[test]
+    fn a_harm_in_a_project_that_no_search_read_is_repaired() {
+        for kind in KINDS {
+            let mut play = Play::new(kind, Script::new());
+            let n = play.names();
+            let new = n.lib.replace("lib", "new");
+            play.since = vec![Revision {
+                of: format!("{}@main", new.replace('/', "~")),
+                ..play.snapshot.revisions[0].revision()
+            }];
+            let other = play.epic.world.run.path("other");
+            let _ = frozen(&other);
+            let trees = epic_snapshot::cycle_dir(&play.epic.world.run, 1).join("trees");
+            let its = other.join("cycle-1/trees/a~app@main");
+            fs::rename(its, trees.join(&play.since[0].of)).expect("the tree");
+            let landed = Landed {
+                targets: vec![Target {
+                    project: new.clone(),
+                    branch: "main".to_owned(),
+                    start: HEAD.to_owned(),
+                    by: "step s1".to_owned(),
+                    seen: HEAD.to_owned(),
+                }],
+                ..Landed::default()
+            };
+            fs::write(play.epic.world.run.path("landed"), landed.render()).expect("landed");
+            let play = play.harm("late-1-R1-B001", &[&new], LOST);
+            play.play();
+            assert_eq!(play.went("h1"), [(Choice::Repair, "done")]);
+            assert_eq!(repaired_by(&play.steps()[0].1)[0].project, new);
         }
     }
 

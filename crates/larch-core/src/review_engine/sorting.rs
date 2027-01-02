@@ -453,25 +453,33 @@ pub fn join_files(
 
 // ---- the answers -------------------------------------------------------
 
-/// Read the judge's answer about the claims `part`.
+/// Read the judge's answer about the claims `part`. Where no call comes after it, as
+/// `is_last` says, a `false` whose evidence isn't there leaves its own claim undecided,
+/// and the other lines count.
 ///
 /// # Errors
 /// Every fault of its form, and each `false` whose evidence isn't found, in
 /// words that can be told to the judge.
-pub fn read_part(part: &[ClaimId], ground: &Ground<'_>, answer: &str) -> Result<Vec<Line>, Fault> {
+pub fn read_part(
+    part: &[ClaimId],
+    ground: &Ground<'_>,
+    answer: &str,
+    is_last: bool,
+) -> Result<Vec<Line>, Fault> {
     no_key_mark(answer)?;
     let ids: Vec<&str> = part.iter().map(ClaimId::as_str).collect();
-    let lines = read_lines(&ids, answer).map_err(Fault::new)?;
+    let mut lines = read_lines(&ids, answer).map_err(Fault::new)?;
     let mut unfound = Vec::new();
-    for line in &lines {
+    for line in &mut lines {
         if let Line::Decided(verdict) = line
             && verdict.decision == Decision::DiscardFalse
             && !ground.shows(&verdict.evidence).map_err(Fault::of_content)?
         {
-            unfound.push(verdict.id.as_str());
+            unfound.push(verdict.id.clone());
+            *line = Line::Open(ClaimId::new(&verdict.id).map_err(Fault::of_content)?);
         }
     }
-    if unfound.is_empty() {
+    if unfound.is_empty() || is_last {
         return Ok(lines);
     }
     Err(Fault::of_content(format!(
@@ -633,15 +641,20 @@ impl Judged {
                 }
             }
             for line in lines {
-                if let Line::Decided(verdict) = line {
-                    let mut claims = vec![ClaimId::new(&verdict.id)?];
-                    claims.extend(others.remove(verdict.id.as_str()).unwrap_or_default());
-                    let outcome = Outcome::Decided {
-                        decision: verdict.decision,
-                        fact: verdict.evidence.clone(),
-                    };
-                    judged.groups.push((at, Group { claims, outcome }));
-                }
+                let (holder, outcome) = match line {
+                    Line::Decided(verdict) => {
+                        let outcome = Outcome::Decided {
+                            decision: verdict.decision,
+                            fact: verdict.evidence.clone(),
+                        };
+                        (ClaimId::new(&verdict.id)?, outcome)
+                    }
+                    Line::Open(claim) => (claim.clone(), Outcome::Unfiltered),
+                    Line::Same(_) => continue,
+                };
+                let same = others.remove(holder.as_str()).unwrap_or_default();
+                let claims = std::iter::once(holder).chain(same).collect();
+                judged.groups.push((at, Group { claims, outcome }));
             }
         }
         Ok(judged)

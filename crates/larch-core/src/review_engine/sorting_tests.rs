@@ -240,6 +240,10 @@ mod review_engine_sorting_tests {
     }
 
     fn read(count: usize, answer: &str) -> Result<Vec<Line>, String> {
+        read_as(count, answer, false)
+    }
+
+    fn read_as(count: usize, answer: &str, is_last: bool) -> Result<Vec<Line>, String> {
         let lines = |path: &str| {
             Ok(match path {
                 "src/a.rs" | "a.rs" | "Makefile" => 9,
@@ -253,7 +257,7 @@ mod review_engine_sorting_tests {
             architecture: vec![&rules],
         };
         let part: Vec<ClaimId> = (1..=count).map(id).collect();
-        read_part(&part, &ground, answer).map_err(|fault| fault.correction())
+        read_part(&part, &ground, answer, is_last).map_err(|fault| fault.correction())
     }
 
     /// Acceptance 4 and 10: every invalid line is told, so that a retry knows.
@@ -367,13 +371,33 @@ mod review_engine_sorting_tests {
             let why = false_by(gone).expect_err(gone);
             assert!(why.starts_with("B001: `false` names no file"), "{why}");
         }
+        // In the last answer only its own claim stays undecided, with those it holds.
+        let mixed = "B001 | DISCARD | false | Not run\nB002 | SAME | B001 | one lock\nB003 | KEEP | harm | x";
+        assert!(read(3, mixed).is_err());
+        let lines = read_as(3, mixed, true).expect("lines");
+        assert!(matches!(
+            &lines[..],
+            [Line::Open(_), Line::Same(_), Line::Decided(_)]
+        ));
+        let inventory = collect(vec![
+            proposal("child-generic", 1, "src/a.rs:1", "one"),
+            proposal("child-generic", 2, "src/a.rs:2", "two"),
+            proposal("child-generic", 3, "src/a.rs:3", "three"),
+        ]);
+        let judged = Judged::new(&planned(&inventory, 100_000), &[Some(lines)]).expect("groups");
+        let Sorting::Ended { groups, .. } = judged.sorted(Vec::new(), Some(&[])) else {
+            unreachable!()
+        };
+        assert_eq!(groups[0].claims, [id(1), id(2)]);
+        assert_eq!(groups[0].outcome, Outcome::Unfiltered);
+        assert!(matches!(groups[1].outcome, Outcome::Decided { .. }));
         assert!(read(1, "B001 | DISCARD | minor | Not run").is_ok());
         let ground = Ground {
             lines: &|_| Err("the clone is gone".to_owned()),
             spec: Vec::new(),
             architecture: Vec::new(),
         };
-        let read = read_part(&[id(1)], &ground, "B001 | DISCARD | false | a.rs:1");
+        let read = read_part(&[id(1)], &ground, "B001 | DISCARD | false | a.rs:1", true);
         assert!(read.is_err_and(|why| why.to_string().contains("the clone is gone")));
     }
 
@@ -429,7 +453,7 @@ mod review_engine_sorting_tests {
                     architecture: Vec::new(),
                 };
                 let answer = format!("{} | {line}", part[0]);
-                (line != "-").then(|| read_part(part, &ground, &answer).expect("lines"))
+                (line != "-").then(|| read_part(part, &ground, &answer, false).expect("lines"))
             })
             .collect();
         let judged = Judged::new(&plan, &parts).expect("groups");

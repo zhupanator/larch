@@ -525,6 +525,18 @@ mod review_engine_sorting_tests {
             assert_eq!(unfiltered(&sorted), 0);
         }
 
+        // The substitute's is the last answer: it leaves open only what it shows nothing for.
+        let round = Round::child(2);
+        let sorted = round.done(&|call, _| {
+            if call.stands_for.is_none() {
+                return fails();
+            }
+            says("B001 | DISCARD | false | Not run\nB002 | KEEP | harm | x")
+        });
+        assert_eq!(round.calls().len(), 3);
+        assert_eq!(unfiltered(&sorted), 1);
+        assert_eq!(round.done(&nobody), sorted);
+
         let round = Round::child(2);
         let sorted = round.done(&|call, brief| {
             if call.stands_for.is_some() {

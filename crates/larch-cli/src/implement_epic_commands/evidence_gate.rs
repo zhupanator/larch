@@ -11,6 +11,7 @@ use super::{
     Run, all_file_names,
     cleaning::clones_of,
     landed::in_git,
+    landing::CI_UNSTARTED,
     lasting,
     lift_carry::{Bare, target_of},
     one_owner, programs, read_file,
@@ -79,6 +80,8 @@ const MET: &str = "demands-met.json";
 const SEEN: &str = "seen-failed.json";
 /// How the file of a red that a landing met begins; its round follows.
 const LANDING_RED: &str = "landing-red-";
+/// How the files of CI that a landing waited for in vain begin; what tells it apart follows.
+pub(super) const CI_NEVER_CAME: &str = "ci-unstarted-";
 /// How the file of a conflict that larch met begins; its round follows.
 const CONFLICT: &str = "conflict-";
 /// The directory of a step's checks, in the step directory.
@@ -1117,7 +1120,8 @@ fn as_recorded(
     })
 }
 
-/// A CI failure that a landing met, a merge queue's too: no red round has it.
+/// A CI failure that a landing met, a merge queue's too, or CI that it waited for in vain:
+/// no red round has it.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct LandingRed {
@@ -1157,9 +1161,26 @@ pub(super) fn keep_red(dir: &Path, round: u32, output: &str, findings: &str) -> 
         head: head.to_owned(),
         pr,
     };
-    let text = serde_json::to_string_pretty(&red).map_err(|error| error.to_string())?;
-    let file = format!("{LANDING_RED}{round}.json");
-    write_atomic(&dir.join(file), &(text + "\n"))
+    save_landing_red(dir, &format!("{LANDING_RED}{round}"), &red)
+}
+
+fn save_landing_red(dir: &Path, name: &str, red: &LandingRed) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(red).map_err(|error| error.to_string())?;
+    write_atomic(&dir.join(format!("{name}.json")), &(text + "\n"))
+}
+
+/// Keep that the CI of `pr` never started at `head`, as a failed job that the owner can
+/// repair. The file `<name>.md` tells of it.
+///
+/// # Errors
+/// Names a file that can't be written.
+pub(super) fn keep_unstarted(dir: &Path, name: &str, pr: &str, head: &str) -> Result<(), String> {
+    let red = LandingRed {
+        pr: pr.to_owned(),
+        head: head.to_owned(),
+        jobs: vec![CI_UNSTARTED.to_owned()],
+    };
+    save_landing_red(dir, name, &red)
 }
 
 /// A conflict of a PR with its target that larch met.
@@ -1246,8 +1267,7 @@ fn failed(dir: &Path) -> Result<Vec<Failed>, String> {
         let jobs = own.chain(others).collect();
         failed.push(red(round.subject, round.head, jobs));
     }
-    for round in rounds_in(&names, LANDING_RED) {
-        let it = landing_red(dir, round)?;
+    for (_, it) in landing_reds(dir, &names)? {
         failed.push(red(it.pr, it.head, it.jobs));
     }
     failed.extend(failed_checks(dir)?);
@@ -1315,8 +1335,7 @@ pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String>
             });
         }
     }
-    for number in rounds_in(&names, LANDING_RED) {
-        let red = landing_red(dir, number)?;
+    for (file, red) in landing_reds(dir, &names)? {
         for name in red
             .jobs
             .iter()
@@ -1329,7 +1348,7 @@ pub(super) fn failures(dir: &Path, heads: &[&str]) -> Result<Vec<Fault>, String>
             found.push(Fault {
                 name: known.unwrap_or_else(|| name.clone()),
                 head: red.head.clone(),
-                told: format!("a landing met it, and `findings-{number}.md` tells of it"),
+                told: format!("a landing met it, and `{file}` tells of it"),
                 url: String::new(),
             });
         }
@@ -1386,10 +1405,23 @@ fn rounds_in(names: &[String], start: &str) -> Vec<u32> {
     rounds
 }
 
-fn landing_red(dir: &Path, number: u32) -> Result<LandingRed, String> {
-    let file = format!("{LANDING_RED}{number}.json");
-    let text = read_optional(&dir.join(&file))?.unwrap_or_default();
-    serde_json::from_str(&text).map_err(|error| format!("{file}: {error}"))
+/// Each red that a landing met, the newest first, then CI that one waited for in vain, each
+/// with the file that tells of it.
+fn landing_reds(dir: &Path, names: &[String]) -> Result<Vec<(String, LandingRed)>, String> {
+    let reds = rounds_in(names, LANDING_RED).into_iter();
+    let reds = reds.map(|it| (format!("{LANDING_RED}{it}"), format!("findings-{it}.md")));
+    let waits = names.iter().filter_map(|name| {
+        let own = (name.strip_suffix(".json")).filter(|it| it.starts_with(CI_NEVER_CAME))?;
+        Some((own.to_owned(), format!("{own}.md")))
+    });
+    reds.chain(waits)
+        .map(|(name, told)| {
+            let file = format!("{name}.json");
+            let text = read_optional(&dir.join(&file))?.unwrap_or_default();
+            let red = serde_json::from_str(&text).map_err(|error| format!("{file}: {error}"))?;
+            Ok((told, red))
+        })
+        .collect()
 }
 
 /// All of `seen` that failed at the revision `last`, whose PR has `commits`: with

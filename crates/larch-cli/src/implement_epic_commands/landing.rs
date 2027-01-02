@@ -3807,15 +3807,18 @@ fn owe_unstarted(run: &Run, name: &str, output: &str, digest: &str) -> Result<()
     let shown = unstarted_line(output).unwrap_or_default();
     let ended = last_line(output);
     let dir = run.step_dir(name)?;
-    let file = dir.join(format!("ci-unstarted-{}.md", &digest[..12]));
+    let own = format!("{}{}", evidence_gate::CI_NEVER_CAME, &digest[..12]);
+    let file = dir.join(format!("{own}.md"));
     let text = format!(
-        "# Why {name} can't land\n\nChecks that should run at the head never came. Correct the cause where the PR can: a commit pushed again, or the workflow's own file. Else hand back `escalate: stuck {CI_UNSTARTED} <PR>: <cause>`. At the same head the next landing ends the same way.\n\n```text\n{ended}\n{shown}\n```\n"
+        "# Why {name} can't land\n\nChecks that should run at the head never came. Correct the cause where the PR can: a commit pushed again, or the workflow's own file. The step's review asks for the job `{CI_UNSTARTED}`: answer it with the commit that corrects it, or leave it there and say why. Where nothing in the PR corrects it, hand back `escalate: stuck {CI_UNSTARTED} <PR>: <cause>`. At the same head the next landing ends the same way.\n\n```text\n{ended}\n{shown}\n```\n"
     );
     super::write_atomic(&file, &text)?;
-    let head = shown
-        .split(' ')
-        .nth(2)
-        .filter(|head| timeline::is_full_sha(head));
+    let mut words = shown.split(' ').skip(1);
+    let (pr, head) = (words.next(), words.next());
+    let head = head.filter(|head| timeline::is_full_sha(head));
+    if let (Some(pr), Some(head)) = (pr, head) {
+        evidence_gate::keep_unstarted(&dir, &own, pr, head)?;
+    }
     let due = Due {
         head: head.map(str::to_owned),
         ..Due::new(Cause::Repair, vec![file.display().to_string()])

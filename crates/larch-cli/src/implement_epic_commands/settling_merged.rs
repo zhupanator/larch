@@ -274,7 +274,7 @@ pub(super) fn ask(
 /// What can't be read or written.
 pub(super) fn keep_rest(run: &Run, name: &str, table: &mut StateTable) -> Result<(), String> {
     let dir = run.step_dir(name)?;
-    let Some(rest) = one_owner::standing(run, &dir)? else {
+    let Some(rest) = one_owner::standing(run, name)? else {
         return Ok(());
     };
     let path = dir.join(LEFT_TSV);
@@ -293,7 +293,7 @@ pub(super) fn keep_rest(run: &Run, name: &str, table: &mut StateTable) -> Result
 /// What can't be read or written.
 pub(super) fn rest_asked(run: &Run, name: &str) -> Result<Vec<String>, String> {
     let dir = run.step_dir(name)?;
-    let Some(rest) = one_owner::standing(run, &dir)? else {
+    let Some(rest) = one_owner::standing(run, name)? else {
         return Ok(Vec::new());
     };
     let tsv = read_optional_file(&dir.join(LEFT_TSV))?;

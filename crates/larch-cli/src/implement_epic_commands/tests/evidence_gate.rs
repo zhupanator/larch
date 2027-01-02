@@ -15,7 +15,8 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             Outcome, ReviewedArgs, Run, StepOnlyArgs,
             binding::Pace,
             evidence_gate::{
-                Commits, TEST_COMMITS, TEST_DEMANDS, When, fetched, left_lost, target_lost,
+                Commits, TEST_COMMITS, TEST_DEMANDS, When, failures, fetched, left_lost,
+                target_lost,
             },
             land_check::land_check,
             landing::{MERGE_SENT, land, land_given, proven_landed, record_landing},
@@ -793,6 +794,47 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
         }
     }
 
+    /// A landing that waited for CI in vain asks the owner to correct the workflow. That
+    /// counts as the repair of a failed job: a round that is left checks it, and after the
+    /// last round it is a last repair.
+    #[test]
+    fn a_repair_of_ci_that_never_started_is_accounted_for() {
+        const CI: &str = "CI never started";
+        for (kind, is_last) in KINDS.into_iter().flat_map(|it| [(it, false), (it, true)]) {
+            let step = Reviewed::new(kind);
+            let (from, to, next) = if is_last {
+                step.third();
+                ('c', 'd', "no round is left")
+            } else {
+                ('a', 'b', "round 2 checks it")
+            };
+            step.publish();
+            step.passes(from);
+            step.state(StepState::Agreed);
+            let (pr, head) = (&step.pr, sha(from));
+            assert_eq!(failures(&step.dir(), &[&head]).map(|it| it.len()), Ok(0));
+            let output =
+                format!("head {pr} {head} -\nunstarted {pr} {head} main x\nblocked {CI} {pr}");
+            let (forge, run) = (step.world.dyn_forge(), &step.world.run);
+            block_on(record_landing(forge, run, "s1", &output)).expect("recorded");
+            let found = failures(&step.dir(), &[&head]).expect("read");
+            let found: Vec<_> = found.iter().map(|it| (&*it.name, &*it.head)).collect();
+            assert_eq!(found, [(CI, &*head)]);
+
+            step.commit(to, ".github/workflows/ci.yml");
+            step.moved(to);
+            step.blocks(to, &["ci.yml", CI, next]);
+            step.repair(1, to, Cause::job(CI));
+            if !is_last {
+                step.checked();
+            }
+            step.publish();
+            step.passes(to);
+            step.state(StepState::Agreed);
+            assert_eq!(step.land(), "merged s1");
+        }
+    }
+
     /// A head that stands where it stood brings in what nobody read, once its
     /// target no longer holds what it was read on.
     #[test]
@@ -1490,6 +1532,36 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             let asked = fs::read_to_string(step.dir().join(OUTCOME)).expect("what is asked");
             assert!(asked.contains("remainder add"), "{asked}");
             TEST_DEMANDS.set(None);
+        }
+    }
+
+    /// What the owner left of the issue is asked of the session also when the step that
+    /// settles such a merge is cut off at any write: once the merge is recorded, nothing
+    /// looks at the step again.
+    #[test]
+    fn a_cut_settlement_keeps_the_request_for_the_rest() {
+        for kind in KINDS {
+            let step = Reviewed::new(kind);
+            step.publish();
+            let mut state = step.world.forge.state();
+            (state.issues)
+                .entry(format!("{}#2", step.project))
+                .or_default();
+            let change = state.changes.get_mut(&step.pr).expect("pr");
+            change.state = ChangeState::Merged;
+            change.merge_commit = Some(sha('b'));
+            drop(state);
+            fs::write(step.dir().join("rest.md"), "the docs\n").expect("rest");
+            let (run, asked) = (&step.world.run, step.dir().join(OUTCOME));
+            // Its request can't be written.
+            fs::create_dir(&asked).expect("in the way");
+            own_merge::settled(run, "s1", &Pace::fake(0)).expect_err("cut off");
+            fs::remove_dir(&asked).expect("gone");
+            assert_eq!(own_merge::settled(run, "s1", &Pace::fake(0)), Ok(true));
+            let table = run.table().expect("table");
+            assert!(table.get("s1").expect("s1").state.is_landed());
+            let asked = fs::read_to_string(&asked).expect("what is asked");
+            assert_eq!(asked.matches("remainder add").count(), 1, "{asked}");
         }
     }
 

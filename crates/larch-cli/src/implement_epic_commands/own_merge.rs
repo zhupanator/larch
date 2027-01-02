@@ -76,6 +76,7 @@ pub(super) fn settled(run: &Run, name: &str, pace: &Pace) -> Result<bool, String
     if !may_have_merged(run, &step)? || free(run, name).is_err() {
         return Ok(false);
     }
+    let (dir, told_as) = (run.step_dir(name)?, format!("{name}:merged"));
     let found = with_forge(&run.epic(), async |forge, _| {
         let Some(heads) = merged(forge, &step).await? else {
             return Ok(Found::Other);
@@ -98,6 +99,8 @@ pub(super) fn settled(run: &Run, name: &str, pace: &Pace) -> Result<bool, String
         if step.state == StepState::Review {
             to(run, name, &Op::Agreed, Some(heads))?;
         }
+        // Before the merge is on record: after that nothing looks at the step again.
+        outcomes::add(&dir, &told_as, &rest_asked(run, name)?)?;
         let recorded = attempts::record_merge(forge, pace, run, name).await?;
         Ok(match recorded {
             Ok(lines) => Found::Read(lines),
@@ -111,14 +114,10 @@ pub(super) fn settled(run: &Run, name: &str, pace: &Pace) -> Result<bool, String
             }
         })
     })?;
-    let (dir, merged) = (run.step_dir(name)?, format!("{name}:merged"));
     match found {
         Found::Other => return Ok(false),
-        Found::Agreed => outcomes::add(&dir, &merged, &rest_asked(run, name)?)?,
-        Found::Read(mut lines) => {
-            lines.extend(rest_asked(run, name)?);
-            outcomes::add(&dir, &merged, &lines)?;
-        }
+        Found::Agreed => {}
+        Found::Read(lines) => outcomes::add(&dir, &told_as, &lines)?,
         Found::Unread => {
             if step.state == StepState::Agreed {
                 to(run, name, &Op::Review, None)?;
@@ -128,7 +127,7 @@ pub(super) fn settled(run: &Run, name: &str, pace: &Pace) -> Result<bool, String
     }
     // A result, also one that asks nothing, has the next checkpoint write the state.
     if !outcomes::waits(&dir)? {
-        outcomes::keep(&dir, &merged, &[])?;
+        outcomes::keep(&dir, &told_as, &[])?;
     }
     Ok(true)
 }

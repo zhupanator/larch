@@ -997,22 +997,16 @@ pub(super) fn repairs_before(child: &Child, round: u8) -> Result<&Repairs, Strin
     (before.map(|it| &it.repairs)).ok_or_else(|| format!("no repair opened round {round}"))
 }
 
-/// What had to stay in the PRs' texts before the check of round `round`, in which file, and
-/// the pushes since: what its last repair kept, else what the check before it read.
-fn stayed<'a>(
-    dir: &Path,
-    child: &'a Child,
-    round: u8,
-) -> Result<(PathBuf, BTreeMap<String, Described>, &'a [Push]), String> {
+/// The record of what had to stay in the PRs' texts before the check of round `round`, and
+/// the pushes since: the one of the last repair, else of what the check before it read.
+fn stayed<'a>(dir: &Path, child: &'a Child, round: u8) -> Result<(PathBuf, &'a [Push]), String> {
     let pushes = &child.rounds()[usize::from(round) - 2].repairs[..];
     let last = folder(dir, round - 1).join(DESCRIBED_LAST);
-    let (file, pushes) = if text(&last)?.is_some() {
+    Ok(if text(&last)?.is_some() {
         (last, pushes.get(1..).unwrap_or_default())
     } else {
         (folder(dir, round - 2).join(DESCRIBED), pushes)
-    };
-    let read = by_name(&file)?;
-    Ok((file, read, pushes))
+    })
 }
 
 /// What has to stay in `told`, the text of the PR `number` as the check of round `round`
@@ -1028,8 +1022,9 @@ fn staying(
     let mut pushes = &child.rounds()[usize::from(round) - 2].repairs[..];
     let mut stays = Vec::new();
     let before = if round > 2 {
-        let (file, read, since) = stayed(dir, child, round)?;
+        let (file, since) = stayed(dir, child, round)?;
         pushes = since;
+        let read: BTreeMap<String, Described> = by_name(&file)?;
         let dir = file.parent().unwrap_or(dir);
         let read = read
             .get(pr)
@@ -1098,7 +1093,8 @@ fn loosened(
     if round < 3 {
         return Ok(told);
     }
-    let (_, read, pushes) = stayed(dir, child, round)?;
+    let (file, pushes) = stayed(dir, child, round)?;
+    let read: BTreeMap<String, Described> = by_name(&file)?;
     for (number, change) in (1..).zip(&inputs.fixed.changes) {
         let name = format!("pr-{number}.md");
         let text = descriptions.iter().find(|it| it.0 == name);

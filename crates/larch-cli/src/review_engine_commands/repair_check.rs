@@ -308,14 +308,15 @@ async fn moved(
     let mut all = changed(clone, from, to).await?;
     let same = theirs.intersection(&after).filter(|it| !all.contains(*it));
     let mut paths: Vec<String> = same.cloned().collect();
-    let mut undone = None;
-    if !paths.is_empty() {
+    let undone = if paths.is_empty() {
+        None
+    } else {
         let (merged, _) = clone.merged(from, now.base.as_str()).await?;
         let differs = changed(clone, &merged, to).await?;
         paths.retain(|it| differs.contains(it));
         all.extend(paths.iter().cloned());
-        undone = (!paths.is_empty()).then_some((merged, paths));
-    }
+        (!paths.is_empty()).then_some((merged, paths))
+    };
     let files = all.into_iter().map(|path| {
         let origin = if !theirs.contains(&path) {
             Origin::Own

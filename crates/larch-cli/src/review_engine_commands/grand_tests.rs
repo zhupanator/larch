@@ -921,7 +921,7 @@ pub mod review_engine_grand_tests {
     }
 
     /// A claim `title` that both voices left without a repair in the review of `s1`.
-    fn leave(id: &str, title: &str) -> Carried {
+    pub fn leave(id: &str, title: &str) -> Carried {
         Carried {
             demands: None,
             id: ItemId::new(id).expect("id"),

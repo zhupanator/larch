@@ -16,6 +16,7 @@ pub(super) mod epic_snapshot_tests {
     };
     use crate::review_engine_commands::{
         grand::judged_map,
+        grand_tests::review_engine_grand_tests::leave,
         keeping::{Keeper, REVIEWS},
     };
     use larch_core::{
@@ -893,7 +894,11 @@ pub(super) mod epic_snapshot_tests {
         review.issue(&format!("{app}#3"), |it| {
             it.body = format!("{}\nAs in {apart}#9.\n", it.body);
         });
-        let first = review.snapshot(1);
+        let mut first = review.snapshot(1);
+        // What a child's review left without a repair stays known in the next cycle.
+        first.gathered.leaves = vec![leave("s1.leave.R1-B002", "An empty name passes")];
+        let text = record::write(&first).expect("a record");
+        fs::write(review.dir(1).join("snapshot.json"), text).expect("the snapshot");
         review.everyone_reads(&apart, true);
         review.judge(1, Answer::Found(both));
 
@@ -926,6 +931,7 @@ pub(super) mod epic_snapshot_tests {
         let carried: Vec<String> = carried.collect();
         assert_eq!(carried, ["s3-15.no-remainder", "cycle-1.open.1a-1"]);
         assert_eq!(second.gathered.carried[0].what.facts(), [wrong]);
+        assert_eq!(second.gathered.leaves, first.gathered.leaves);
         let prs = |it: &Snapshot| -> BTreeSet<String> {
             let changes = it.gathered.changes.iter();
             changes.map(|it| it.pr.clone()).collect()

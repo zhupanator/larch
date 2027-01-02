@@ -197,11 +197,11 @@ impl Record for Fixed {
     }
 
     fn check(&self) -> Result<(), String> {
-        if !matches!(self.place.unit, Unit::Child { .. }) {
-            return Err("only a child's round has them".to_owned());
-        }
         if self.changes.is_empty() {
             return Err("nothing is to be reviewed".to_owned());
+        }
+        if !matches!(self.place.unit, Unit::Child { .. }) {
+            return Err("only a child's round has them".to_owned());
         }
         for change in &self.changes {
             for (part, text) in [

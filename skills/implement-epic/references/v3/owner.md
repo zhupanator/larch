@@ -52,8 +52,8 @@ LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob start --
 
 Leave out the heading of a list that would be empty.
 
-- **Lasting changes** are those that outlive the process: a file, a commit, a push, a comment, a state on a forge. Where your change makes two in a row, it can fail between them. Write a test of each such failure, and a `test` line for it. Write a `record` line for each file or stored state that you add or change. `review-first` refuses a named test that isn't there. It can't tell whether the lists are complete, so look yourself.
-- **A `large` line** of `review-first` says that the change is so large that a review finds less of what is wrong in it. Nothing is refused. Plan the next push smaller, or say in the description why it is one change.
+- **Lasting changes** outlive the process: a file, a commit, a push, a comment, a state on a forge. Where your change makes two in a row, it can fail between them: write a test of each such failure, and a `test` line for it. Each file or stored state that you add or change has a `record` line. `review-first` refuses a named test that isn't there, and can't tell whether the lists are complete.
+- **A `large` line** of `review-first` warns that a review finds less in so large a change. Nothing is refused: plan the next push smaller.
 
 - **Done already?** Where a merged change meets the issue, push nothing: `verdict: already-done` with `done_by: <PR>`. Where nothing had to change in a repository, `done_by` says what was done. Where the issue says why the last repair wasn't enough, a PR from before that check is refused: repair what it names, or write your evidence against the check to `{{step_dir}}/check-wrong.md` and give `done_by: check wrong`.
 - **A finding about the title or description of a landed pull request** is repaired there, by `own-text --run <run> --step {{step}}`. Text of an issue or a comment stays: `--left <issue>`. Hand back `already-done` with its `done_by:` line, and tell what is `left`.

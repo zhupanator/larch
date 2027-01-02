@@ -95,6 +95,15 @@ pub async fn file_found(
             let note = with_note(&step.note, &repairs.note);
             if !step.state.is_finished() && step.note != note {
                 step.note = note;
+                // It waits for what its new one would have.
+                for (others, begins) in [
+                    (&checked.new.blocked_by, true),
+                    (&checked.new.merge_after, false),
+                ] {
+                    for other in others.iter().filter(|it| **it != name) {
+                        waits_too(&mut table, &name, other, begins)?;
+                    }
+                }
                 for file in &repairs.kept {
                     keep_text(run, &name, file)?;
                 }
@@ -130,6 +139,31 @@ pub async fn file_found(
     drop(lock);
     lines.extend(adopt(forge, run, &issue, &args.step).await?);
     Ok(Outcome::ok(lines))
+}
+
+/// Let `step` wait for `other` too, before it `begins` or only before it lands. Whether the
+/// table takes that: not where the steps would then wait for each other.
+///
+/// # Errors
+/// No such step.
+pub(super) fn waits_too(
+    table: &mut StateTable,
+    step: &str,
+    other: &String,
+    begins: bool,
+) -> Result<bool, String> {
+    let mut after = table.clone();
+    let own = after.get_mut(step)?;
+    if begins && !own.blocked_by.contains(other) {
+        own.blocked_by.push(other.clone());
+    } else if !begins && !own.merge_after.contains(other) && !own.blocked_by.contains(other) {
+        own.merge_after.push(other.clone());
+    }
+    if after.validate().is_err() {
+        return Ok(false);
+    }
+    *table = after;
+    Ok(true)
 }
 
 /// File work that no step of the epic does, as an issue that isn't the epic's

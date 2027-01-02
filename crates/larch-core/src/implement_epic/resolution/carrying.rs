@@ -665,6 +665,16 @@ pub fn found_late(harm: &Harm, prs: &[String], audience: Audience<'_>) -> Vec<Op
         of.extend(audience.projects.iter().map(String::as_str));
     }
     let title = harm.why.lines().next().unwrap_or_default();
+    // What was settled for it holds, every case of it. `why` also tells what was seen since.
+    let due = harm.due.as_deref().cloned().unwrap_or_else(|| Due {
+        cause: Cause::Item(harm.defect.clone()),
+        severity: harm.severity,
+        failure: String::new(),
+        required: "It doesn't fail like this any more".to_owned(),
+        cases: Vec::new(),
+        proof: "A test that fails without the change".to_owned(),
+        evidence: Vec::new(),
+    });
     let each = of.into_iter().map(|project| Open {
         project: project.to_owned(),
         unworded: audience.has_others(),
@@ -680,10 +690,7 @@ pub fn found_late(harm: &Harm, prs: &[String], audience: Audience<'_>) -> Vec<Op
                     cause: Cause::Item(harm.defect.clone()),
                     severity: harm.severity,
                     failure: harm.why.clone(),
-                    required: "It doesn't fail like this any more".to_owned(),
-                    cases: Vec::new(),
-                    proof: "A test that fails without the change".to_owned(),
-                    evidence: Vec::new(),
+                    ..due.clone()
                 },
                 repair: "No repair was settled.".to_owned(),
                 fell_short: Vec::new(),

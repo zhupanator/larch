@@ -218,6 +218,7 @@ mod grand_resolution_tests {
                 prs: Vec::new(),
                 older: false,
                 unshown: false,
+                due: None,
             };
             let folder = epic_snapshot::folder(&self.epic.world.run);
             let number = (1..99)

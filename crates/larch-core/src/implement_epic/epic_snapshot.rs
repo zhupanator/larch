@@ -1342,7 +1342,7 @@ pub fn found_wrong(carried: &mut Vec<Carried>, harms: &[Harm], cycle: u8) -> Res
         let what = Handed::Open(Open {
             item: harm.defect.clone(),
             severity: harm.severity,
-            why: harm.why.clone(),
+            why: harm.told(),
             changed: changed.map_or_else(Vec::new, |at| carried[at].what.changed()),
         });
         if let Some(at) = own {

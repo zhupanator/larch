@@ -626,6 +626,8 @@ pub mod review_engine_verifying_tests {
             (format!("{long}:12"), [long, short], &[]),
             (format!("{long}:12"), [long, other], &[app.clone()]),
             (format!("{short}:12"), [long, short], &[lib.clone()]),
+            (format!("b{long}:12"), [long, other], &[]),
+            (format!("{other}:1, {long}:12"), [long, short], &[]),
         ] {
             let found = Confirmed {
                 defect: ItemId::new("late-1-R1-B001").expect("item"),

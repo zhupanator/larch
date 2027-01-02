@@ -16,7 +16,7 @@ use super::{
 };
 use crate::review_engine::{
     checked::{Checked, Verdict},
-    claims::{Claim, Inventory, files_of},
+    claims::{Claim, Inventory, files_maybe},
     discussion::{Earlier, Sources},
     left::Cause,
     localizing::{defects, title},
@@ -302,16 +302,9 @@ impl Subject {
     /// one that changed a file where it lies.
     #[must_use]
     pub fn late_harm(&self, found: Confirmed) -> Harm {
-        let files: BTreeSet<&str> = found.at.iter().flat_map(|it| files_of(it)).collect();
-        // A name that has the separator of places is in none of the parts.
-        let is_split = |path: &str| {
-            let mut rests = found.at.iter().flat_map(|at| at.split(path).skip(1));
-            let ends = |rest: &str| rest.is_empty() || rest.starts_with([':', '`', ',']);
-            path.contains(", ") && rests.any(ends)
-        };
-        let lies_in = |path: &TreePath| files.contains(path.as_str()) || is_split(path.as_str());
+        let files: BTreeSet<String> = found.at.iter().flat_map(|it| files_maybe(it)).collect();
         let all = self.paths.iter();
-        let mut of = all.filter(|(_, paths)| paths.iter().any(lies_in));
+        let mut of = all.filter(|(_, paths)| paths.iter().any(|it| files.contains(it.as_str())));
         let prs = match (of.next(), of.next()) {
             (Some((pr, _)), None) if !found.older => vec![pr.clone()],
             _ => Vec::new(),

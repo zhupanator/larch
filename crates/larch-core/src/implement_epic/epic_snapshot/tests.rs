@@ -175,15 +175,12 @@ mod epic_snapshot_tests {
         ] {
             assert!(told.contains(word), "{word}: {told}");
         }
-        // A question that a step of another project had too can have its words.
-        for (issue, private) in [("a/app#4", false), ("a/lib#4", true)] {
-            let of = deciding::of_question("q5", &["s2".to_owned(), "s3".to_owned()]);
-            let note = deciding::entry(std::iter::empty(), &of, asked).expect("an entry");
-            row.note = note;
-            table.steps = vec![row.clone(), Step::new("s3", StepKind::Issue, Some(issue))];
-            let items = carried_by(&landed, &table).expect("items");
-            assert_eq!(is_kept_private(&items[0].id), private, "{issue}");
-        }
+        // A question that another step had too can have its words.
+        let of = deciding::of_question("q5", &["s2".to_owned(), "s3".to_owned()]);
+        row.note = deciding::entry(std::iter::empty(), &of, asked).expect("an entry");
+        table.steps = vec![row];
+        let items = carried_by(&landed, &table).expect("items");
+        assert!(is_kept_private(&items[0].id));
         table.steps[0].note.clear();
         let items = carried_by(&landed, &table).expect("items");
         assert!(items[0].what.facts()[0].contains("no record tells which"));

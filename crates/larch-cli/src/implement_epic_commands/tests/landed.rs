@@ -533,7 +533,19 @@ pub(super) mod landed_tests {
             );
             let none = Landed::default();
             let look = landed::look(forge, &epic.run, &table, &none);
-            assert_eq!(of(&block_on(look).expect("a look").landed).within, Some(pr));
+            let look = block_on(look).expect("a look").landed;
+            assert_eq!(of(&look).within.as_ref(), Some(&pr));
+            assert_eq!(of(&look).step, "old");
+            // The step that landed it goes before one that only names it.
+            let mut steps = table.steps;
+            steps.reverse();
+            steps.push(epic.step("new", StepKind::Issue, &[15]));
+            epic.save(steps);
+            let table = epic.run.table().expect("table");
+            let look = landed::look(forge, &epic.run, &table, &none);
+            let look = block_on(look).expect("a look").landed;
+            assert_eq!(of(&look).step, "new");
+            assert_eq!(of(&look).within, Some(pr));
         }
     }
 

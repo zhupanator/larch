@@ -27,7 +27,7 @@ use super::{
     relocation::rename_project,
     repair_children::repaired_before,
     staging::issues_named,
-    table::{StateTable, Step, project_of},
+    table::{StateTable, Step},
 };
 use crate::{
     gitlab::GitLabHost,
@@ -1017,7 +1017,7 @@ pub fn carried_by(landing: &Landing, table: &StateTable) -> Result<Vec<Carried>,
         } else {
             item_id(&[&landing.step, name])?
         };
-        let id = if name.starts_with(LEFT_ALONE) && is_of_others(row, table) {
+        let id = if name.starts_with(LEFT_ALONE) && is_of_others(row) {
             kept_private(&id)?
         } else {
             id
@@ -1052,19 +1052,11 @@ pub fn carried_by(landing: &Landing, table: &StateTable) -> Result<Vec<Carried>,
         .collect()
 }
 
-/// Whether a decision in the note of `row` was one for a step of another project too: its
-/// words can be of that one, which fewer may read.
-fn is_of_others(row: Option<&Step>, table: &StateTable) -> bool {
-    let project = |step: &Step| {
-        step.issue
-            .as_deref()
-            .and_then(project_of)
-            .map(str::to_owned)
-    };
-    row.is_some_and(|row| {
-        let mut steps = deciding::entries(&row.note).flat_map(deciding::steps_of);
-        steps.any(|name| table.get(name).is_none_or(|it| project(it) != project(row)))
-    })
+/// Whether a decision in the note of `row` was one for another step too: its words can be
+/// of that one, which fewer may read. Nothing here knows who may.
+fn is_of_others(row: Option<&Step>) -> bool {
+    let mut entries = row.into_iter().flat_map(|row| deciding::entries(&row.note));
+    entries.any(|entry| deciding::steps_of(entry).next().is_some())
 }
 
 /// What the step of `landing` settled without a reviewer or the operator, `name` in the

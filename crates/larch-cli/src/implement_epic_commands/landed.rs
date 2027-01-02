@@ -836,6 +836,11 @@ pub(super) async fn look(
             // What a step carries on is settled when it ends.
             let merged = landed::merged_prs(step).any(|merged| merged == pr);
             let ended = merged || step.state.is_finished();
+            let owed = known || merged;
+            if owed && unowed.remove(pr) {
+                // The step that landed it has it, and no other that names it.
+                works.retain(|work| work.merged.pr != *pr);
+            }
             let seen = works.iter().any(|work| work.merged.pr == *pr)
                 || unread.iter().any(|(other, _)| other == pr);
             if seen || !(known || ended) {
@@ -849,7 +854,7 @@ pub(super) async fn look(
                     continue;
                 }
             };
-            if !(known || merged) {
+            if !owed {
                 unowed.insert(pr.clone());
             }
             works.push(found);

@@ -5,10 +5,12 @@ use super::{
     CiWaitArgs, LandArgs, LandRecordArgs, Outcome, PostMergeArgs, Run, Verb,
     authorizing::{Authorized, authorize},
     binding::{Pace, with_forge},
+    deciding_alone::{self, is_told},
     evidence_gate::{self, When},
     gating::{How, gated_wait, gated_wait_after},
     holding,
     land_check::{check_one, ci_line},
+    landing_left::{Queued, taken_out},
     locks::{self, Taken, lock_dir, started, take, try_lock, unlock},
     one_owner,
     owed_checks::{self, Ends, Keep, Progress, Settled},
@@ -1153,6 +1155,8 @@ const UNWATCHED: &str = "its landing ends";
 pub(super) const TOO_LATE: &str = "too-late ";
 /// What such a line says of a PR that isn't known to be out of the merge queue.
 pub(super) const MAY_BE_QUEUED: &str = "but it may still be in the forge's merge queue: ";
+/// What it says of one that merged before it could be taken out.
+pub(super) const HAD_MERGED: &str = "but it had merged";
 const CHANGE_UNREAD: &str = "its change can't be read: ";
 const UNREAD_AGAIN: &str = " can't be read again before its merge: ";
 const REVIEW_UNREAD: &str = "its review unread: ";
@@ -1243,7 +1247,7 @@ impl Lander<'_> {
     fn take_back(&mut self, pr: &str) {
         let about = format!("{TOO_LATE}{pr}: ");
         self.forget(&about);
-        if let Err(why) = super::deciding_alone::take_back(self.run, &about, MAY_BE_QUEUED) {
+        if let Err(why) = deciding_alone::take_back(self.run, &about, MAY_BE_QUEUED) {
             let _ = self.log("note", &one_line(&why));
         }
     }
@@ -1269,6 +1273,12 @@ impl Lander<'_> {
         let line = one_line(&format!("{TOO_LATE}{what}"));
         if self.late.contains(&line) {
             return Ok(());
+        }
+        // Of why a PR may be in the queue, the newest reason stands.
+        if what.contains(MAY_BE_QUEUED)
+            && let Some((pr, _)) = line.split_once(": ")
+        {
+            self.forget(&format!("{pr}: "));
         }
         self.late.push(line.clone());
         self.log("note", &line)
@@ -1657,9 +1667,7 @@ impl Lander<'_> {
             self.take_back(pr);
             return Ok(true);
         };
-        // The newest reason stands.
-        self.forget(&format!("{TOO_LATE}{pr}: "));
-        self.too_late(&format!("{pr}: {why}, {MAY_BE_QUEUED}{failure}"))?;
+        self.may_be_queued(pr, why, &failure)?;
         Ok(false)
     }
 
@@ -1708,20 +1716,47 @@ impl Lander<'_> {
     }
 
     async fn let_one_go(&mut self, pr: &str, why: &str) -> Result<(), String> {
+        let about = format!("{TOO_LATE}{pr}: ");
+        if is_told(self.run, &about, HAD_MERGED).unwrap_or_default() {
+            return Ok(());
+        }
         let sent = self.pending(pr);
         let is_sent = !matches!(&sent, Ok(None));
-        let is_out = match self.forge.queued(pr).await {
-            Ok(false) => false,
-            Err(failure) if failure.kind == FailureKind::Moved => {
-                return Err(failure.to_string());
+        let how = sent.as_ref().ok().and_then(Option::as_ref);
+        let was_taken = how.is_some_and(|sent| sent.how == SentAs::Queued);
+        match taken_out(self.forge, pr, is_sent).await {
+            Err(failure) if failure.kind == FailureKind::Moved => return Err(failure.to_string()),
+            Err(failure) => self.may_be_queued(pr, why, &failure)?,
+            Ok(Queued::Merged(was_in)) => {
+                self.take_back(pr);
+                // One that merged long before is no news.
+                if was_in || is_sent {
+                    self.too_late(&format!("{pr}: {why}, {HAD_MERGED}"))?;
+                }
+                return Ok(());
             }
-            _ => self.leaves_queue(pr, why).await?,
-        };
-        let sent = sent?;
-        if is_sent && !(is_out && sent.is_some_and(|sent| sent.how == SentAs::Queued)) {
+            Ok(Queued::TakenOut) if was_taken => return self.sent_known(),
+            Ok(Queued::TakenOut | Queued::Out) => self.take_back(pr),
+        }
+        sent?;
+        if is_sent {
             self.too_late(&format!("{pr}: {why}, but a merge of it had been sent"))?;
         }
         Ok(())
+    }
+
+    fn may_be_queued(&mut self, pr: &str, why: &str, failure: &Failure) -> Result<(), String> {
+        self.too_late(&format!("{pr}: {why}, {MAY_BE_QUEUED}{failure}"))
+    }
+
+    /// Take back what an earlier landing or look said of `pr` and the queue, once it is out.
+    async fn look_back(&mut self, pr: &str) {
+        let about = format!("{TOO_LATE}{pr}: ");
+        if is_told(self.run, &about, MAY_BE_QUEUED).unwrap_or_default()
+            && self.forge.queued(pr).await == Ok(false)
+        {
+            self.take_back(pr);
+        }
     }
 
     /// Why a landing broke off with PRs that it didn't merge, once [`Self::let_go`] did its
@@ -1731,7 +1766,7 @@ impl Lander<'_> {
         let mut why = why;
         // In place of what an earlier landing or look said of each.
         for (pr, what) in self.take_late() {
-            if let Err(failure) = super::deciding_alone::tell_of(self.run, &pr, Some(&what)) {
+            if let Err(failure) = deciding_alone::tell_of(self.run, &pr, Some(&what)) {
                 why = format!("{why}; {pr}{what}, which isn't told: {failure}");
             }
         }
@@ -2713,6 +2748,7 @@ impl Lander<'_> {
                 break;
             }
             self.halt.check()?;
+            self.look_back(pr).await;
             let (end, line, now) = self.land_pr(pr, head).await?;
             merged_any |= now;
             heads.push(line);
@@ -3259,7 +3295,7 @@ async fn land_held(
     // Told here too: an attempt that can't be saved has no result.
     let late = lander.take_late();
     for (pr, what) in &late {
-        let _ = super::deciding_alone::tell_of(run, pr, Some(what));
+        let _ = deciding_alone::tell_of(run, pr, Some(what));
     }
     let mut lines = lander.red;
     lines.extend(lander.approvals);

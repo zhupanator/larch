@@ -772,6 +772,36 @@ mod holds_landing_tests {
         }
     }
 
+    /// As above, where the PR merges while it is taken out: that is told, and its record
+    /// stays for the next landing.
+    #[test]
+    fn a_merge_that_beats_an_early_end_is_told() {
+        for kind in KINDS {
+            let (world, pr, _) = queued(kind);
+            let file = world.run.step_dir("s1").expect("dir").join(MERGE_SENT);
+            let mut state = world.forge.state();
+            state.queued.insert(pr.clone());
+            let head = state.changes[&pr].head.clone();
+            drop(state);
+            fs::write(&file, format!("{pr}\t{head}\t{head}\tqueued\t5\n")).expect("sent");
+            let run = world.run.clone();
+            at(&world, ("read_change", 0), move || {
+                let mut table = run.table().expect("table");
+                table.steps[0].state = StepState::Doing;
+                run.save_table(&table).expect("table");
+            });
+            let (forge, of) = (world.forge.clone(), pr.clone());
+            at(&world, ("dequeue", 0), move || {
+                let mut state = forge.state();
+                state.changes.get_mut(&of).expect("pr").state = ChangeState::Merged;
+            });
+            let lines = landed(&world);
+            let late = format!("too-late {pr}: the step changed, but it had merged");
+            assert!(lines.contains(&late), "{lines:?}");
+            assert!(file.exists());
+        }
+    }
+
     /// The session asks for nothing of a PR that has merged, and a later landing keeps what
     /// was told of that merge.
     #[test]
@@ -798,6 +828,15 @@ mod holds_landing_tests {
             );
             let before = told(&world);
             assert!(before.contains("but it had merged"), "{before}");
+            // That is final: a later look that can read nothing says nothing else.
+            for operation in ["queued", "read_change"] {
+                let unread = Failure::new(FailureKind::Other, "no answer");
+                let mut state = world.forge.state();
+                state.refusals.insert(operation.to_owned(), [unread].into());
+            }
+            leave_held(&world.run, &table, table.get("s1").expect("step")).expect("looked");
+            assert_eq!(told(&world), before);
+            world.forge.state().refusals.clear();
             Hold::Word.end(&world, &dir);
             let lines = landed(&world);
             assert_eq!(lines.last().map(String::as_str), Some("already-merged s1"));

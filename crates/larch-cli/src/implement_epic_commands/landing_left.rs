@@ -7,10 +7,10 @@ use super::{
     binding::with_forge,
     bindings,
     checkpoint::under_way,
-    deciding_alone::tell_of,
+    deciding_alone::{is_told, tell_of},
     landing::{
-        MAY_BE_QUEUED, MERGE_SENT, PR_UNREAD, TOO_LATE, landed_lines, may_not_merge, note_lifts,
-        proven_landed, reviewed_gate, unchanged_since_asked, unstarted,
+        HAD_MERGED, MAY_BE_QUEUED, MERGE_SENT, PR_UNREAD, TOO_LATE, landed_lines, may_not_merge,
+        note_lifts, proven_landed, reviewed_gate, unchanged_since_asked, unstarted,
     },
     locks::lock_dir,
     recording::modified,
@@ -22,7 +22,7 @@ use crate::bgjob_commands::jobs_left_under;
 use larch_core::implement_epic::{
     attempt::AttemptVerb,
     elsewhere,
-    forge::{ChangeState, Failure, RunForge},
+    forge::{ChangeState, Failure, FailureKind, RunForge},
     handback::{
         recording::{digest, utc_nanos},
         unfinished::LandingEffects,
@@ -465,12 +465,13 @@ pub(super) async fn reconciled(
 }
 
 /// What became of a PR in the merge queue whose step is held.
-enum Queued {
-    /// It was out already.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Queued {
+    /// The queue wasn't seen to have it, and it is out.
     Out,
     TakenOut,
-    /// It merged before it was out.
-    Merged,
+    /// It merged before it was out. Whether the queue was seen to have it.
+    Merged(bool),
 }
 
 /// Take out of the merge queue what a landing that ended, or was cut off, left there of
@@ -505,7 +506,14 @@ pub(super) fn leave_held(run: &Run, table: &StateTable, step: &Step) -> Result<(
         return Ok(());
     }
     let pr = &sent.pr;
-    let left = with_forge(&run.epic(), async |forge, _| Ok(taken_out(forge, pr).await))?;
+    let about = format!("{TOO_LATE}{pr}: ");
+    if is_told(run, &about, HAD_MERGED)? {
+        // That is final.
+        return Ok(());
+    }
+    let left = with_forge(&run.epic(), async |forge, _| {
+        Ok(taken_out(forge, pr, true).await)
+    })?;
     if matches!(left, Ok(Queued::Out)) && sent.how == SentAs::Queue {
         // Nobody knows whether the forge took the request, or still does: what was told of
         // it stays.
@@ -513,11 +521,11 @@ pub(super) fn leave_held(run: &Run, table: &StateTable, step: &Step) -> Result<(
     }
     let told = match &left {
         Ok(Queued::Out | Queued::TakenOut) => None,
-        Ok(Queued::Merged) => Some(format!("{why}, but it had merged")),
+        Ok(Queued::Merged(_)) => Some(format!("{why}, {HAD_MERGED}")),
         Err(failure) => Some(format!("{why}, {MAY_BE_QUEUED}{failure}")),
     };
     // One line for each PR: the newest.
-    tell_of(run, &format!("{TOO_LATE}{pr}: "), told.as_deref())?;
+    tell_of(run, &about, told.as_deref())?;
     if matches!(left, Ok(Queued::TakenOut)) {
         let note = format!("{pr} taken out of the merge queue: {why}");
         let line = waiting::log_line(&utc_now(), "note", &one_line(&note));
@@ -527,25 +535,38 @@ pub(super) fn leave_held(run: &Run, table: &StateTable, step: &Step) -> Result<(
 }
 
 /// Take `pr` out of the merge queue, unless it is out of it, merged or closed. Where the
-/// queue is known to have it, no other read that fails keeps it there.
-async fn taken_out(forge: &dyn RunForge, pr: &str) -> Result<Queued, Failure> {
+/// queue is known to have it, no other read that fails keeps it there. Of a PR whose merge
+/// was `sent`, it is also asked whether it merged when the queue doesn't have it.
+///
+/// # Errors
+/// Why it may still be there, or may have merged.
+pub(super) async fn taken_out(
+    forge: &dyn RunForge,
+    pr: &str,
+    sent: bool,
+) -> Result<Queued, Failure> {
     let state = async || forge.read_change(pr).await.map(|change| change.state);
     let was_in = forge.queued(pr).await;
     let left = match &was_in {
+        Ok(false) if !sent => return Ok(Queued::Out),
         Ok(false) => Ok(()),
         Ok(true) => leave_queue(forge, pr).await,
+        // Nothing is asked of another repository.
+        Err(failure) if failure.kind == FailureKind::Moved => return Err(failure.clone()),
         // Without that, only an open one is asked to leave.
         Err(failure) => match state().await {
             Ok(ChangeState::Open) => leave_queue(forge, pr).await,
-            Ok(_) => Ok(()),
+            Ok(ChangeState::Merged) => return Ok(Queued::Merged(false)),
+            Ok(_) => return Ok(Queued::Out),
             Err(_) => return Err(failure.clone()),
         },
     };
+    let was_in = was_in == Ok(true);
     // The queue can have merged it first. It is out then too, and so is a closed one.
     match (left, state().await) {
-        (_, Ok(ChangeState::Merged)) => Ok(Queued::Merged),
+        (_, Ok(ChangeState::Merged)) => Ok(Queued::Merged(was_in)),
         (Err(failure), Ok(ChangeState::Open) | Err(_)) | (Ok(()), Err(failure)) => Err(failure),
-        _ if was_in == Ok(true) => Ok(Queued::TakenOut),
+        _ if was_in => Ok(Queued::TakenOut),
         _ => Ok(Queued::Out),
     }
 }

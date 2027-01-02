@@ -650,6 +650,7 @@ mod phase_order_tests {
         run.save_moved(&[MovedRow {
             issue: moved.to_owned(),
             to: None,
+            repairs: None,
         }])
         .expect("moved");
         let done = finish().expect("an answer");

@@ -630,7 +630,8 @@ pub fn spent(inputs: &Inputs, phase_of: impl Fn(&str) -> Phase) -> Spent {
         .sessions
         .iter()
         .filter(lacks)
-        .map(|one| one.key.clone());
+        .map(|one| one.key.clone())
+        .chain(inputs.own_unpriced.then(|| inputs.own.clone()));
     let mut spent = Spent {
         since: since.min(),
         ..Spent::default()
@@ -642,7 +643,8 @@ pub fn spent(inputs: &Inputs, phase_of: impl Fn(&str) -> Phase) -> Spent {
     for step in shown(inputs, &charged(inputs, &names)) {
         let (figures, state) = step_figures(inputs, layout, &names, step);
         let amount = match state {
-            Dollars::Unknown => Amount::Unknown,
+            // What other sessions charged it is known.
+            Dollars::Unknown => figures.dollars[0].lacking(),
             Dollars::Known | Dollars::Floor => figures.dollars[0],
         };
         let phase = &mut spent.phases[phase_of(&step.name) as usize];

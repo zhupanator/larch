@@ -1212,10 +1212,22 @@ fn unstart(
     }
 }
 
+/// Have the loop directory `dir` and the one that all loops and runs of its scratch lie in,
+/// both the user's alone.
+///
+/// # Errors
+/// One of them is another user's, or can't be made.
+pub(super) fn own_loop(dir: &Path) -> Result<(), String> {
+    if let Some(all) = dir.parent() {
+        super::lasting::own_folder(all)?;
+    }
+    super::lasting::own_folder(dir)
+}
+
 /// Make the loop directory, with its `epic` and `protocol` files once.
 fn open_dir(start: &SessionStart) -> Result<(), String> {
     let dir = start.dir;
-    fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    own_loop(dir)?;
     if !dir.join("epic").exists() {
         write_atomic(&dir.join("epic"), &format!("{}\n", start.epic))?;
     }

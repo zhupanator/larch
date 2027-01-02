@@ -1205,7 +1205,8 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<CliCosts, String> {
 
 /// The launches of `session` in the reviews of the steps of `run` and of the epic.
 fn reviewed(run: &Run, session: &str) -> CliCosts {
-    let mut all = conversed(&run.dir.join(REVIEWS), session, 1);
+    // A step's go with the run, so their gaps stand.
+    let mut all = conversed(&run.dir.join(REVIEWS), session, 1, cli::calls_gap);
     let folder = super::epic_snapshot::folder(run);
     all.add(in_reviews(&folder, session, || {
         super::progress::review(run)
@@ -1224,7 +1225,7 @@ fn reviewed(run: &Run, session: &str) -> CliCosts {
 /// The cost rows of protocol 3's calls that `session` launched (#9551):
 /// one for each launch in a conversation of the reviews in `root`, of the epic's
 /// `review` by number, and what can't be read.
-fn conversed(root: &Path, session: &str, review: u32) -> CliCosts {
+fn conversed(root: &Path, session: &str, review: u32, gap: fn(&str) -> String) -> CliCosts {
     let mut faults = Vec::new();
     // The epic shows a fault, so it names its place from `reviews/` on, and which of the
     // epic's reviews it is in.
@@ -1275,7 +1276,7 @@ fn conversed(root: &Path, session: &str, review: u32) -> CliCosts {
     }
     CliCosts {
         rows,
-        gaps: faults.iter().map(|fault| cli::review_gap(fault)).collect(),
+        gaps: faults.iter().map(|fault| gap(fault)).collect(),
         under_way: Vec::new(),
     }
 }
@@ -1288,11 +1289,13 @@ fn in_reviews(folder: &Path, key: &str, review: impl FnOnce() -> Result<u32, Str
         faults.push(why);
         None
     });
-    let mut all = conversed(&folder.join(REVIEWS), key, present.unwrap_or(1));
+    let conversed =
+        |root: &Path, review| conversed(&root.join(REVIEWS), key, review, cli::review_gap);
+    let mut all = conversed(folder, present.unwrap_or(1));
     match super::review_anew::asides(folder) {
         Ok(lost) => {
             for (number, at) in lost {
-                all.add(conversed(&at.join(REVIEWS), key, number));
+                all.add(conversed(&at, number));
             }
         }
         Err(why) => faults.push(why),
@@ -1302,12 +1305,12 @@ fn in_reviews(folder: &Path, key: &str, review: impl FnOnce() -> Result<u32, Str
     all
 }
 
-/// The same, as the place that outlasts the loop in `dir` has them (#10696).
-pub(super) fn launched_by(dir: &Path, key: &str, review: u32) -> CliCosts {
-    let place = super::lasting::of_loop(dir);
-    place.map_or_default(|place| {
-        in_reviews(&super::epic_snapshot::in_loop(&place), key, || Ok(review))
-    })
+/// The same, as the place that outlasts the loop in `dir` has them (#10696). `None`
+/// without such a place.
+pub(super) fn launched_by(dir: &Path, key: &str, review: u32) -> Option<CliCosts> {
+    let place = super::lasting::of_loop(dir)?;
+    let folder = super::epic_snapshot::in_loop(&place);
+    Some(in_reviews(&folder, key, || Ok(review)))
 }
 
 /// Why they may still come to more, if they may: [`unsettled`] in the review that goes on.
@@ -1315,7 +1318,7 @@ pub(super) fn launched_by(dir: &Path, key: &str, review: u32) -> CliCosts {
 pub(super) fn awaited_of(dir: &Path, key: &str) -> Option<String> {
     let place = super::lasting::of_loop(dir)?;
     let present = super::epic_snapshot::in_loop(&place).join(REVIEWS);
-    unsettled(&conversed(&present, key, 1))
+    unsettled(&conversed(&present, key, 1, cli::review_gap))
 }
 
 /// Why `launches` may still come to more: a conversation that can't be read, or a launch

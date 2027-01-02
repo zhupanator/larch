@@ -156,7 +156,7 @@ pub struct CiResult {
     pub lines: Vec<String>,
     /// The optional checks, by id, a protocol-2 wait stopped waiting for.
     pub waived: BTreeSet<String>,
-    /// What showed a protocol-2 wait on GitHub no CI.
+    /// What showed a protocol-2 wait no CI.
     pub absence: Option<Evidence>,
     /// The wait had reached its limit.
     pub waited_out: bool,
@@ -1167,6 +1167,17 @@ pub(super) fn merge_is_told(run: &Run, about: &str) -> bool {
         .iter()
         .any(|end| deciding_alone::is_told(run, |it| it.starts_with(about) && it.ends_with(end)))
 }
+
+/// Whether the hand-back says of `pr` that it may still be in the merge queue.
+///
+/// # Errors
+/// The hand-back can't be read.
+pub(super) fn may_be_queued_is_told(run: &Run, pr: &str) -> Result<bool, String> {
+    let about = format!("{TOO_LATE}{pr}: ");
+    deciding_alone::tells(run, |it| {
+        it.starts_with(&about) && it.contains(MAY_BE_QUEUED)
+    })
+}
 const CHANGE_UNREAD: &str = "its change can't be read: ";
 const UNREAD_AGAIN: &str = " can't be read again before its merge: ";
 const REVIEW_UNREAD: &str = "its review unread: ";
@@ -1198,7 +1209,7 @@ struct Attempt {
     settled: Option<(String, CiVerdict)>,
     /// The optional checks that wait stopped waiting for, by id.
     waived: BTreeSet<String>,
-    /// What showed that wait no CI (GitHub), good for its head and target.
+    /// What showed that wait no CI, good for its head and target.
     absence: Option<Evidence>,
     /// The first read found the base stale: bringing it in is no advance.
     stale_start: Option<bool>,
@@ -1761,12 +1772,9 @@ impl Lander<'_> {
 
     /// Take back what an earlier landing or look said of `pr` and the queue, once it is out.
     async fn look_back(&mut self, pr: &str) {
-        let about = format!("{TOO_LATE}{pr}: ");
         // What an earlier landing sent is settled by its record.
         if matches!(self.pending(pr), Ok(None))
-            && deciding_alone::is_told(self.run, |it| {
-                it.starts_with(&about) && it.contains(MAY_BE_QUEUED)
-            })
+            && may_be_queued_is_told(self.run, pr) == Ok(true)
             && self.forge.queued(pr).await == Ok(false)
         {
             self.take_back(pr);

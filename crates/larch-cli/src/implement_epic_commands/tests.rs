@@ -519,6 +519,7 @@ pub fn review_of(run: &Run, step: &str, prs: &[&String]) {
         changes: prs.iter().map(change).collect(),
         texts: vec![FixedText::of("issue.md", "b")],
         rules: Vec::new(),
+        division: larch_core::review_engine::division::Division::default(),
     };
     let dir = run.step_dir(step).expect("its folder");
     driving::save(&folder(&dir, 1), INPUTS, &fixed).expect("inputs");

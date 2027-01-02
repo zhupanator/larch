@@ -1212,6 +1212,8 @@ pub mod whole_epic_tests {
         pub waits: bool,
         /// The reviews whose judge gives no answer that can be used.
         pub unsorted: Vec<&'static str>,
+        /// The review whose judge's first answer is refused, with these words in it.
+        pub corrects: Option<(&'static str, &'static str)>,
         /// The programs whose every call fails.
         pub away: Vec<&'static str>,
         /// What no reviewer of the epic can examine, by a word of its line.
@@ -1532,7 +1534,9 @@ pub mod whole_epic_tests {
         let corrects = brief.starts_with("# Your last answer\n");
         assert!(
             !corrects
-                || plot.unsorted.contains(&place.as_str()) && !brief.contains("<<<IMPLEMENT-EPIC"),
+                || (plot.unsorted.contains(&place.as_str())
+                    || plot.corrects.is_some_and(|(at, _)| at == place))
+                    && !brief.contains("<<<IMPLEMENT-EPIC"),
             "{place}"
         );
         if corrects || !claims.is_empty() {
@@ -1540,6 +1544,15 @@ pub mod whole_epic_tests {
             if plot.unsorted.contains(&place.as_str()) {
                 plot.answers -= 1;
                 return "It depends.".to_owned();
+            }
+            if let Some((_, words)) = plot.corrects.filter(|(at, _)| *at == place) {
+                if !corrects {
+                    plot.answers -= 1;
+                    return format!("B001 | {words} | as {words} says");
+                }
+                // It has one claim, which the second brief doesn't repeat.
+                let own = plot.finds.iter().find(|it| it.at == place);
+                return format!("B001 | {}", own.expect("a claim").judged);
             }
             let judged = |claim: &&str| {
                 let (number, title) = claim.split_once(' ').expect("a title");
@@ -2186,10 +2199,14 @@ pub mod whole_epic_tests {
             ],
             waits: true,
             unsorted: vec!["1-1"],
+            corrects: Some(("s2", "private-name")),
             ..Plot::default()
         };
         let app = names(kind).app;
         let (whole, calls) = at_its_end(kind, &[("s1", app, ""), ("s2", app, "s1")], plot);
+        // A child's refused answer is told like the epic's, and no word of it.
+        assert_eq!(did(&calls, "sort s2"), 2, "{calls:#?}");
+        whole.tells_no_word("private-name");
         let acts = whole.acts.borrow().clone();
         assert!(!acts.iter().any(|it| it.starts_with("wake ")), "{acts:?}");
         for (what, times) in [

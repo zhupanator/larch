@@ -631,6 +631,13 @@ fn checks_commit_route_impl(plugin_root: &Path, tmpdir: &Path, args: &ChecksArgs
             if coverage_rc != 0 {
                 return ExitCode::from(u8::try_from(coverage_rc).unwrap_or(1));
             }
+            // Before the rebase, which makes a commit that nothing checked.
+            if args.checks_site == "step6"
+                && !args.checks_later
+                && let Ok(head) = head_of(&repo_root)
+            {
+                settle_check(tmpdir, &head);
+            }
             if args.commit_site == "step4" && args.rebase_checkpoint_4r {
                 let rc = run_rebase_checkpoint(
                     plugin_root,

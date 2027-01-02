@@ -1587,9 +1587,10 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         let again = format!("{repair} 2");
         assert_eq!(host.started("@red-main.2", "id-r2", &again), "wait -");
         host.agent("id-r2", &again, Says::Ended);
-        // And again all the same, after a pause.
+        // And again all the same, after a pause, in which its project's steps go on.
+        assert_eq!(host.next(), "start a.1");
+        assert_eq!(host.started("a.1", "id-a", "a own"), "wait -");
         let lines = host.call(&[]);
-        assert_eq!(lines[0], "action wait -", "{lines:?}");
         assert!(
             lines.iter().any(|it| it.contains("red after 2 repairs")),
             "{lines:?}"
@@ -1616,7 +1617,10 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         save(&dir, &kept).expect("not given");
         host.first.borrow_mut().clear();
         host.next();
-        assert_eq!(fs::read_to_string(&tries).expect("tries"), before);
+        // The failed one has its end now, from which the next pause counts.
+        let kept = fs::read_to_string(&tries).expect("tries");
+        assert!(kept.starts_with(before.trim_end()), "{kept}");
+        assert_eq!(kept.lines().count(), 2, "{kept}");
         host.agent("id-a", "a own", Says::Working);
         host.started("a.1", "id-a", "a own");
         *host.first.borrow_mut() = vec![format!("red-main {app} mine 90")];
@@ -1740,7 +1744,12 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
     /// emergency issue, and no other is filed.
     #[test]
     fn a_red_commit_under_repair_is_told_with_the_emergency_issues() {
-        for (answer, issues) in [("claimed 90,91", Some(["90", "91"])), ("claimed -", None)] {
+        let both = Some(["90", "91"]);
+        for (answer, issues) in [
+            ("claimed 90,91", both),
+            ("waiting 90,91", both),
+            ("claimed -", None),
+        ] {
             let host = Host::new(ForgeKind::GitHub, &[("a", "-")]).begun();
             let (app, sha) = (names(ForgeKind::GitHub).app, "a".repeat(40));
             host.row("a", |step| step.state = StepState::Done);

@@ -55,7 +55,7 @@ use larch_core::implement_epic::{
     },
     settings::{Settings, limits},
     sync::{self, Child, NotChild},
-    table::{StateTable, Step, StepKind, WaitingKind, project_of},
+    table::{StateTable, Step, StepKind, WaitingKind, WaitingRow, project_of},
     timeline::{Entry, Holder, parse_timeline},
     unreviewed, utc_now, waiting, withheld_paths,
     withheld_words::{self, Hidden},
@@ -986,12 +986,13 @@ async fn timeline(readers: &mut Readers<'_>, run: &Run, hidden: &Hidden) -> Resu
         let refs = withheld_words::held_refs(log);
         held.extend(readers.closed(&refs).await);
         held.extend(
-            refs.into_iter()
-                .filter(|of| hidden.is(label) || hidden.asks(of, std::slice::from_ref(label))),
+            refs.into_iter().filter(|of| {
+                hidden.hides_log(label) || hidden.asks(of, std::slice::from_ref(label))
+            }),
         );
     }
     for (label, log) in &mut logs.parts {
-        if hidden.is(label) {
+        if hidden.hides_log(label) {
             *log = withheld_words::log(log);
             continue;
         }
@@ -2505,7 +2506,8 @@ pub(super) fn open_work(
             Child::from(child).open_word()
         )
     }));
-    open.extend(run.waiting()?.iter().map(|row| {
+    let waiting = run.waiting()?.into_iter();
+    open.extend(waiting.filter(WaitingRow::is_open_work).map(|row| {
         let holds = if row.holds.is_empty() {
             "-".to_owned()
         } else {

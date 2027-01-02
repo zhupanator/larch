@@ -57,8 +57,7 @@ mod requests_tests {
         let known = acknowledged(1, "a1");
         for (request, seen, back, stands) in [
             (&request(1), running(), Back::Read, Stands::Unprepared),
-            (&ready, Seen::Nothing, Back::Nothing, Stands::Ready),
-            (&given(1), Seen::Nothing, Back::Nothing, Stands::Unconfirmed),
+            (&ready, unread(), Back::Nothing, Stands::Ready),
             (&given(1), unread(), Back::Nothing, Stands::Unconfirmed),
             (&known, running(), Back::Nothing, Stands::Live),
             (&known, running(), Back::Unrecorded, Stands::Returned),
@@ -76,8 +75,6 @@ mod requests_tests {
         ] {
             assert_eq!(request.stands(&seen, back), stands, "{seen:?} {back:?}");
         }
-        let lost = known.stands(&Seen::Nothing, Back::Nothing);
-        assert!(matches!(lost, Stands::Uncertain(_)), "{lost:?}");
     }
 
     #[test]

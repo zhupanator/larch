@@ -595,6 +595,9 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             done.contains("the summary for the team's channel and the per-step cost table"),
             "{done}"
         );
+        // Theirs alone is relayed apart from it.
+        let (apart, _) = done.split_once("; then").expect("two parts");
+        assert!(apart.contains("`own` lines"), "{done}");
         assert!(driver_text().contains("A `resume` line with `--limit <left>`"));
         // Tripwire.
         let looped = Loop::new(ForgeKind::GitHub);

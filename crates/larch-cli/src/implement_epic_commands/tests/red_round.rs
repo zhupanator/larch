@@ -1120,7 +1120,15 @@ mod red_round_tests {
             red.at(RED, jobs(CheckState::Running));
             let blocked = red.dir.join("red-3-11-1.log");
             fs::create_dir(&blocked).expect("in the way");
-            assert_eq!(red.red(3, RED).code, 3);
+            let open = red.red(3, RED);
+            assert_eq!(open.code, 3);
+            let stopped = red.dir.join("red-3-12-1.log").display().to_string();
+            let stopped = format!("cancelled; read all 3 lines of the output in {stopped}: ");
+            assert!(
+                open.lines.iter().any(|it| it.contains(&stopped)),
+                "{:?}",
+                open.lines
+            );
             fs::remove_dir(&blocked).expect("free");
             red.at(RED, jobs(CheckState::Done(Conclusion::Success)));
             assert_eq!(red.red(3, RED).code, 0);

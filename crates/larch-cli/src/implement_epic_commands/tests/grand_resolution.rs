@@ -1001,6 +1001,10 @@ mod grand_resolution_tests {
             let play = Play::new(kind, script);
             let n = play.names();
             let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+            // The row has the remedy's PR, so another step's transfer isn't asked.
+            let other = play.epic.world.run.step_dir("s1").expect("its folder");
+            fs::create_dir_all(&other).expect("folder");
+            fs::write(other.join(TRANSFER_FILE), "{").expect("a damaged transfer");
             // The forge closes the PR, and its answer is lost.
             let lost = "close_change".to_owned();
             play.epic.world.forge.state().lost_answers.insert(lost);

@@ -565,20 +565,7 @@ pub(super) async fn red_until(
             "open: {} still to end, so no push repairs round {round} yet",
             now.running.len()
         )];
-        let parts = now.logged().flat_map(|job| &job.unread);
-        let pointers: Vec<_> = parts
-            .filter_map(|part| match &part.whole {
-                Some(Whole::File { name, kept }) => {
-                    Some([name, &whole(name)].map(|file| format!("- {}", kept.pointer(file))))
-                }
-                _ => None,
-            })
-            .collect();
-        // Larch's own line alone: what a log says stays as it is.
-        lines.extend(now.short(&whole(&file)).lines().map(|line| {
-            let own = pointers.iter().find(|[name, _]| name == line);
-            own.map_or(line, |[_, path]| path).to_owned()
-        }));
+        lines.extend(now.short(&whole(&file)).lines().map(str::to_owned));
         lines.extend(gone(dir, &now));
         return Ok(Outcome::with_code(lines, OPEN));
     }

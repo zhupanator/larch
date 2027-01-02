@@ -601,7 +601,12 @@ pub(super) async fn known_prs(
             all.push(pr);
         }
     }
-    // No row names what another step's owner handed over last.
+    // No row names what another step's owner handed over last. It counts for no PR that
+    // this step's row has.
+    let unlisted: Vec<&String> = all.iter().filter(|pr| !row.mr.contains(pr)).collect();
+    if unlisted.is_empty() {
+        return Ok(all);
+    }
     for other in run.table()?.steps.iter().filter(|it| it.name != row.name) {
         let path = run.dir.join("steps").join(&other.name).join(TRANSFER_FILE);
         let Some(text) = read_optional_text(&path)? else {
@@ -610,8 +615,7 @@ pub(super) async fn known_prs(
         let theirs = Transfer::parse(&text)
             .map_err(|why| unread(&path, &why))?
             .prs;
-        let both = |pr: &&String| theirs.contains(pr) && !row.mr.contains(pr);
-        if let Some(pr) = all.iter().find(both) {
+        if let Some(pr) = unlisted.iter().find(|pr| theirs.contains(pr)) {
             return Err(round_inputs::claimed_by_both(&row.name, pr, &other.name));
         }
     }

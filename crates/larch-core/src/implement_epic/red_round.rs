@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
+    path::Path,
 };
 
 /// The version of the record's form.
@@ -109,15 +110,21 @@ pub enum Whole {
 }
 
 impl Whole {
-    fn said(&self) -> String {
+    /// Where it is for the reader of a text that names the round's file as `file`.
+    fn said(&self, file: &str) -> String {
         match self {
-            Self::File { name, kept } => kept.pointer(name),
+            Self::File { name, kept } => kept.pointer(&beside(file, name)),
             Self::Lost => {
                 "its whole output could not be written to a file, so read it at the job's address"
                     .to_owned()
             }
         }
     }
+}
+
+/// The file `name`, which is in the folder of `file`.
+fn beside(file: &str, name: &str) -> String {
+    Path::new(file).with_file_name(name).display().to_string()
 }
 
 /// A job whose log was read, or refused.
@@ -662,7 +669,7 @@ impl RedRound {
                         stopped.why.push_str(", and its log could not be read");
                     }
                     for whole in job.unread.iter().filter_map(|part| part.whole.as_ref()) {
-                        let _ = write!(stopped.why, "; {}", whole.said());
+                        let _ = write!(stopped.why, "; {}", whole.said(""));
                     }
                     self.unchecked.push(stopped);
                     if job.faults.is_empty() {
@@ -1083,7 +1090,7 @@ impl RedRound {
             if let Some((job, part)) = group.unread {
                 let _ = writeln!(text, "- f1 {}{}", one_line(&job.url), part.said(job.before));
                 if let Some(whole) = &part.whole {
-                    let _ = writeln!(text, "- {}", whole.said());
+                    let _ = writeln!(text, "- {}", whole.said(""));
                 }
                 for line in &part.end {
                     quote(&mut text, line, usize::MAX);
@@ -1091,7 +1098,7 @@ impl RedRound {
             }
             text.push('\n');
         }
-        self.rest(&mut text, false);
+        self.rest(&mut text, None);
         text
     }
 
@@ -1125,7 +1132,7 @@ impl RedRound {
                 let url = shortened(&one_line(&job.url), SHOWN_URL);
                 let _ = writeln!(text, "- f1 {url}{}", part.said(job.before));
                 if let Some(whole) = &part.whole {
-                    let _ = writeln!(text, "- {}", whole.said());
+                    let _ = writeln!(text, "- {}", whole.said(file));
                 }
                 let hidden = part.end.len().saturating_sub(SHOWN_LINES);
                 if hidden > 0 {
@@ -1158,18 +1165,26 @@ impl RedRound {
                 plural(left.len(), "group")
             );
         }
-        self.rest(&mut text, true);
+        self.rest(&mut text, Some(file));
         let _ = writeln!(text, "\nAll that was read: {file}\n{DATA}");
         text
     }
 
     /// The failed jobs with their logs, and the jobs without a result of their own,
-    /// all of them or, for the `short` text, so many of each sort.
-    fn rest(&self, text: &mut String, short: bool) {
+    /// all of them or, for the short text, which names the round's file as `short`, so
+    /// many of each sort.
+    fn rest(&self, text: &mut String, short: Option<&str>) {
         let bound = |text: &str, most: usize| {
-            shortened(&one_line(text), if short { most } else { usize::MAX })
+            shortened(&one_line(text), short.map_or(usize::MAX, |_| most))
         };
-        let shown = if short { SHOWN_JOBS } else { usize::MAX };
+        let shown = short.map_or(usize::MAX, |_| SHOWN_JOBS);
+        // What is unchecked has the names of its files in its stored reason.
+        let mut places = Vec::new();
+        for part in self.logged().flat_map(|job| &job.unread) {
+            if let (Some(file), Some(Whole::File { name, .. })) = (short, &part.whole) {
+                places.push([name, &beside(file, name)].map(|it| format!(" in {it}: ")));
+            }
+        }
         let running = match self.end {
             End::Open => "Not ended yet, so it may fail too",
             End::All | End::Limit => "Not ended at the limit, so without a result",
@@ -1195,7 +1210,12 @@ impl RedRound {
             let _ = writeln!(text, "\n{title} ({}):", jobs.len());
             for job in jobs.iter().take(shown) {
                 let url = if job.url.is_empty() { "-" } else { &job.url };
-                let (name, why) = (bound(&job.name, SHOWN_NAME), bound(&job.why, SHOWN_CHARS));
+                let name = bound(&job.name, SHOWN_NAME);
+                let why = places
+                    .iter()
+                    .fold(bound(&job.why, SHOWN_CHARS), |why, [name, place]| {
+                        why.replace(name, place)
+                    });
                 let _ = writeln!(text, "- {name}: {why}, {}", bound(url, SHOWN_URL));
             }
             if jobs.len() > shown {

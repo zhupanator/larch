@@ -760,6 +760,7 @@ mod review_engine_discovering_tests {
             let panel = Panel::new(
                 200,
                 vec![Carried {
+                    prs: Vec::new(),
                     id: id.clone(),
                     step: of_step.then(|| "s1".to_owned()),
                     demands: None,
@@ -813,6 +814,7 @@ mod review_engine_discovering_tests {
             let panel = Panel::new(
                 200,
                 vec![Carried {
+                    prs: Vec::new(),
                     id: ItemId::new(id).expect("id"),
                     step: Some("s1".to_owned()),
                     demands: None,
@@ -856,6 +858,7 @@ mod review_engine_discovering_tests {
         let panel = Panel::new(
             200,
             vec![Carried {
+                prs: Vec::new(),
                 id: id.clone(),
                 step: Some("s1".to_owned()),
                 demands: None,
@@ -904,6 +907,7 @@ mod review_engine_discovering_tests {
             let mut panel = Panel::new(
                 200,
                 vec![Carried {
+                    prs: Vec::new(),
                     id: ItemId::new("s1.q3").expect("id"),
                     step: Some("s1".to_owned()),
                     demands: None,

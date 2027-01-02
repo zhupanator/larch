@@ -23,7 +23,7 @@ use larch_core::{
             Began, Confirmed, Subject, already_named, confirmed_new, returning, verdicts,
         },
         epic_snapshot::{Snapshot, is_kept_private, map::Map},
-        going_on::{Harm, LateChecked, Verified},
+        going_on::{LateChecked, Verified},
         grand_review::Findings,
         sorting::record::is_on,
     },
@@ -455,7 +455,7 @@ impl Merged<'_> {
             Err(stand) => return Ok(Err(stand)),
         };
         let mut harms = subject.harms(&outcome.verdicts)?;
-        harms.extend(outcome.confirmed.into_iter().map(Harm::from));
+        harms.extend((outcome.confirmed.into_iter()).map(|it| subject.late_harm(it)));
         let done = LateChecked {
             place: subject.place.clone(),
             revisions: subject.revisions.clone(),

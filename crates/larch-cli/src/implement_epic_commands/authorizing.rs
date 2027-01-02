@@ -20,6 +20,7 @@ use larch_core::implement_epic::{
     forge::{Authorization, LiftKind, RunForge},
     identity::same_change,
     operator_answers::Lift,
+    protocol,
     table::Step,
 };
 use std::path::Path;
@@ -39,7 +40,7 @@ pub(super) enum Authorized {
 }
 
 /// Why the operator's lift authorizes nothing.
-enum Refused {
+pub(super) enum Refused {
     No(String),
     Unread(String),
     NotCarried(String),
@@ -114,8 +115,9 @@ fn valid(run: &Run, dir: &Path, lift: &Checked<Lift>) -> Result<(), Refused> {
 
 /// Whether the lift at `from` carries to `to`: the step's newest carry
 /// record for the PR when it is from `from` to `to`, else `lift-carry` run
-/// now.
-async fn carried(
+/// now. A "no" that rests on the step's review isn't taken again: a later round of it can
+/// have read the same head.
+pub(super) async fn carried(
     forge: &dyn RunForge,
     run: &Run,
     step: &Step,
@@ -126,6 +128,8 @@ async fn carried(
     let recorded = newest_carry(run, &step.name, pr)
         .map_err(Refused::Unread)?
         .filter(|(carry, _)| carry.from == from && carry.to == to);
+    let by_review = protocol::lands_by_evidence(run.protocol().map_err(Refused::Unread)?);
+    let recorded = recorded.filter(|(carry, _)| carry.not_carried.is_none() || !by_review);
     let (carry, record) = match recorded {
         Some((carry, path)) => (carry, Some(path)),
         None => lift_carry::carry(forge, run, &step.name, pr, from, to)

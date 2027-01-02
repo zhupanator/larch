@@ -958,11 +958,13 @@ mod told_tests {
             ],
             new: New::default(),
             left: vec![Harm {
+                unshown: false,
                 defect: left,
                 severity: Severity::Blocking,
                 private: false,
                 findings: Vec::new(),
                 why: "the tail is lost at 64 bytes".to_owned(),
+                prs: Vec::new(),
                 older: false,
             }],
         }

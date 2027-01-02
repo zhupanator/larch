@@ -54,7 +54,9 @@ mod asked_tests {
 
     /// What `lines` answer about `options` of a harm in the first project.
     fn answer(options: &[Choice], leaving: bool, lines: &str) -> Result<Weighed, String> {
-        let harm = [open("C3-R1-B001", "acme/app")];
+        let mut harm = [open("C3-R1-B001", "acme/app")];
+        let told = harm[0].finding.told.as_mut().expect("its text");
+        told.due.cases = vec!["a stop in the middle".to_owned()];
         let projects = ["acme/app", "acme/web"].map(str::to_owned);
         let landed = [
             landed("acme/app#1", "acme/app", &["acme/app#2", "acme/web#3"]),
@@ -76,6 +78,7 @@ mod asked_tests {
         let role = Party::new("epic-peer").expect("party");
         let request = question.request(&role).expect("request");
         assert!(request.text.contains("it stops"));
+        assert!(request.text.contains("\n> case: a stop in the middle\n"));
         assert!(request.text.contains("Built on it: acme/app#2, acme/web#3"));
         let first = request.text.lines().next().unwrap_or_default();
         let text = format!("{OPEN}\n{first}\n{lines}\n{CLOSE}\n");

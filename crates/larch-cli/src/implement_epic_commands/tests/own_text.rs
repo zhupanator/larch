@@ -103,6 +103,7 @@ mod own_text_tests {
                 fell_short: vec![FellShort {
                     untold: false,
                     cycle: 1,
+                    operation: None,
                     why: "it is there".to_owned(),
                 }],
             };

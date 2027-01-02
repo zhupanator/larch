@@ -180,10 +180,10 @@ pub(super) fn tell_of(run: &Run, about: &str, told: Option<&str>) -> Result<(), 
     run.write(ALONE, &now)
 }
 
-/// Whether the hand-back has a line that begins with `about` and has `saying` in it.
-pub(super) fn is_told(run: &Run, about: &str, saying: &str) -> Result<bool, String> {
-    let told = run.read_kept(ALONE)?;
-    Ok((told.lines()).any(|line| line.starts_with(about) && line.contains(saying)))
+/// Whether the hand-back has a line that `says`. One that can't be read has none.
+pub(super) fn is_told(run: &Run, says: impl Fn(&str) -> bool) -> bool {
+    run.read_kept(ALONE)
+        .is_ok_and(|told| told.lines().any(says))
 }
 
 /// Take back what was said that begins with `about` and has `saying` in it.

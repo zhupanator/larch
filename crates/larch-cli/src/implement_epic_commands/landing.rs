@@ -5,7 +5,7 @@ use super::{
     CiWaitArgs, LandArgs, LandRecordArgs, Outcome, PostMergeArgs, Run, Verb,
     authorizing::{Authorized, authorize},
     binding::{Pace, with_forge},
-    deciding_alone::{self, is_told},
+    deciding_alone,
     evidence_gate::{self, When},
     gating::{How, gated_wait, gated_wait_after},
     holding,
@@ -1155,8 +1155,18 @@ const UNWATCHED: &str = "its landing ends";
 pub(super) const TOO_LATE: &str = "too-late ";
 /// What such a line says of a PR that isn't known to be out of the merge queue.
 pub(super) const MAY_BE_QUEUED: &str = "but it may still be in the forge's merge queue: ";
-/// What it says of one that merged before it could be taken out.
+/// What it says of one that merged before it could be taken out, and of one that the
+/// landing saw merge.
 pub(super) const HAD_MERGED: &str = "but it had merged";
+const CAME_FIRST: &str = "but its merge came first";
+
+/// Whether the line `about` a PR says that it merged: that is final. One that can't be read
+/// stops nothing.
+pub(super) fn merge_is_told(run: &Run, about: &str) -> bool {
+    [HAD_MERGED, CAME_FIRST]
+        .iter()
+        .any(|end| deciding_alone::is_told(run, |it| it.starts_with(about) && it.ends_with(end)))
+}
 const CHANGE_UNREAD: &str = "its change can't be read: ";
 const UNREAD_AGAIN: &str = " can't be read again before its merge: ";
 const REVIEW_UNREAD: &str = "its review unread: ";
@@ -1238,7 +1248,7 @@ impl Lander<'_> {
         });
         let hold = hold.unwrap_or_else(Some).or_else(|| self.seen.take());
         hold.map_or(Ok(()), |why| {
-            self.too_late(&format!("{pr}: {why}, but its merge came first"))
+            self.too_late(&format!("{pr}: {why}, {CAME_FIRST}"))
         })
     }
 
@@ -1717,7 +1727,7 @@ impl Lander<'_> {
 
     async fn let_one_go(&mut self, pr: &str, why: &str) -> Result<(), String> {
         let about = format!("{TOO_LATE}{pr}: ");
-        if is_told(self.run, &about, HAD_MERGED).unwrap_or_default() {
+        if merge_is_told(self.run, &about) {
             return Ok(());
         }
         let sent = self.pending(pr);
@@ -1752,7 +1762,11 @@ impl Lander<'_> {
     /// Take back what an earlier landing or look said of `pr` and the queue, once it is out.
     async fn look_back(&mut self, pr: &str) {
         let about = format!("{TOO_LATE}{pr}: ");
-        if is_told(self.run, &about, MAY_BE_QUEUED).unwrap_or_default()
+        // What an earlier landing sent is settled by its record.
+        if matches!(self.pending(pr), Ok(None))
+            && deciding_alone::is_told(self.run, |it| {
+                it.starts_with(&about) && it.contains(MAY_BE_QUEUED)
+            })
             && self.forge.queued(pr).await == Ok(false)
         {
             self.take_back(pr);
@@ -2917,6 +2931,9 @@ impl Lander<'_> {
             Ok(change) => change,
             Err(end) => return Ok(Next::Done(Some(end))),
         };
+        if change.state != ChangeState::Open {
+            self.take_back(&attempt.pr);
+        }
         if let Some(end) = self.merged_before(attempt, &change).await {
             return Ok(Next::Done(Some(end)));
         }

@@ -7,10 +7,10 @@ use super::{
     binding::with_forge,
     bindings,
     checkpoint::under_way,
-    deciding_alone::{is_told, tell_of},
+    deciding_alone::tell_of,
     landing::{
         HAD_MERGED, MAY_BE_QUEUED, MERGE_SENT, PR_UNREAD, TOO_LATE, landed_lines, may_not_merge,
-        note_lifts, proven_landed, reviewed_gate, unchanged_since_asked, unstarted,
+        merge_is_told, note_lifts, proven_landed, reviewed_gate, unchanged_since_asked, unstarted,
     },
     locks::lock_dir,
     recording::modified,
@@ -470,7 +470,7 @@ pub(super) enum Queued {
     /// The queue wasn't seen to have it, and it is out.
     Out,
     TakenOut,
-    /// It merged before it was out. Whether the queue was seen to have it.
+    /// It merged before it was out. Whether it did that since the look began.
     Merged(bool),
 }
 
@@ -507,7 +507,7 @@ pub(super) fn leave_held(run: &Run, table: &StateTable, step: &Step) -> Result<(
     }
     let pr = &sent.pr;
     let about = format!("{TOO_LATE}{pr}: ");
-    if is_told(run, &about, HAD_MERGED)? {
+    if merge_is_told(run, &about) {
         // That is final.
         return Ok(());
     }
@@ -555,16 +555,17 @@ pub(super) async fn taken_out(
         Err(failure) if failure.kind == FailureKind::Moved => return Err(failure.clone()),
         // Without that, only an open one is asked to leave.
         Err(failure) => match state().await {
+            // It can merge only from here on.
             Ok(ChangeState::Open) => leave_queue(forge, pr).await,
             Ok(ChangeState::Merged) => return Ok(Queued::Merged(false)),
             Ok(_) => return Ok(Queued::Out),
             Err(_) => return Err(failure.clone()),
         },
     };
-    let was_in = was_in == Ok(true);
+    let (was_open, was_in) = (was_in != Ok(false), was_in == Ok(true));
     // The queue can have merged it first. It is out then too, and so is a closed one.
     match (left, state().await) {
-        (_, Ok(ChangeState::Merged)) => Ok(Queued::Merged(was_in)),
+        (_, Ok(ChangeState::Merged)) => Ok(Queued::Merged(was_open)),
         (Err(failure), Ok(ChangeState::Open) | Err(_)) | (Ok(()), Err(failure)) => Err(failure),
         _ if was_in => Ok(Queued::TakenOut),
         _ => Ok(Queued::Out),

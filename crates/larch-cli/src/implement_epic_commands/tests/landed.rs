@@ -808,6 +808,93 @@ pub(super) mod landed_tests {
         }
     }
 
+    /// What landed on a branch that is gone by the time that it is recorded stands where the
+    /// last of it landed, and reading it again changes nothing.
+    #[test]
+    fn a_branch_that_is_gone_is_read_at_its_last_landing() {
+        for (kind, is_known) in KINDS.map(|it| [(it, true), (it, false)]).concat() {
+            let epic = Epic::new(kind);
+            let app = epic.app();
+            epic.git(app, &["branch", "next"]);
+            let land = |number: u32, file: &str| {
+                epic.open(app, number, "next", &[&[(file, "e\n")]]);
+                epic.git(app, &["checkout", "-q", "next"]);
+                let commit = epic.commit(app, "squash", &[(file, "e\n")]);
+                epic.git(app, &["checkout", "-q", "main"]);
+                epic.merged(app, number, &commit);
+                commit
+            };
+            let shows = |head: Option<&String>| {
+                let mut state = epic.looped.world.forge.state();
+                let name = format!("{app}:next");
+                let Some(head) = head else {
+                    state.branches.remove(&name);
+                    return;
+                };
+                let branch = Branch {
+                    head: head.clone(),
+                    protected: false,
+                    default: false,
+                };
+                state.branches.insert(name, branch);
+            };
+            let first = land(11, "a11.txt");
+            shows(Some(&first));
+            epic.save(vec![epic.step("one", StepKind::Issue, &[11])]);
+            if is_known {
+                epic.record();
+            }
+            let second = land(12, "a12.txt");
+            shows(None);
+            epic.git(app, &["branch", "-q", "-D", "next"]);
+            epic.save(vec![
+                epic.step("one", StepKind::Issue, &[11]),
+                epic.step("two", StepKind::Issue, &[12]),
+            ]);
+            let landed = epic.record();
+            let of = |landed: &Landed| {
+                let all = landed.landings.iter();
+                let all = all.map(|it| (it.sure.clone(), it.last.clone()));
+                all.collect::<Vec<_>>()
+            };
+            let expected = [first, second.clone()].map(|it| (Sure::Attributed, Some(it)));
+            assert_eq!(of(&landed), expected);
+            let target = landed.target(app, "next").expect("the branch");
+            assert_eq!(target.seen, second);
+            epic.verb("landed").expect("read again");
+            assert_eq!(epic.landed(), landed);
+            // What was known of them stands when the PR's own commits are gone too.
+            let pr = epic.pr(app, 12);
+            let mut state = epic.looped.world.forge.state();
+            state.changes.get_mut(&pr).expect("the PR").head = "d".repeat(40);
+            drop(state);
+            epic.verb("landed").expect("read again");
+            let now = epic.landed();
+            assert_eq!(of(&now), of(&landed));
+        }
+    }
+
+    /// Two branches that ended at one commit are two targets when both are gone.
+    #[test]
+    fn two_branches_that_are_gone_at_one_commit_are_both_recorded() {
+        let epic = Epic::new(ForgeKind::GitHub);
+        let app = epic.app();
+        for (number, branch) in [(11, "one"), (12, "two")] {
+            epic.git(app, &["branch", branch]);
+            epic.open(app, number, branch, &[&[("a.txt", "a\n")]]);
+        }
+        let commit = epic.commit(app, "both", &[("a.txt", "a\n")]);
+        for number in [11, 12] {
+            epic.merged(app, number, &commit);
+        }
+        epic.save(vec![epic.step("one", StepKind::Issue, &[11, 12])]);
+        let landed = epic.record();
+        for branch in ["one", "two"] {
+            let target = landed.target(app, branch);
+            assert_eq!(target.map(|it| &it.seen), Some(&commit), "{branch}");
+        }
+    }
+
     /// Behavior 5: a revert, the same lines again, and an edit, each apart from
     /// the landing as it was.
     #[test]

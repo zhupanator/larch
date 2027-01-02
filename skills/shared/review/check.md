@@ -17,7 +17,7 @@ Beside this brief:
 - `note.md`: what the change is about, in the words of its author and of the plan;
 - `settled.md`: each thing to repair, with its failure, the result required, its cases and what tells a real repair from a superficial one, and the evidence it was settled on. This was agreed and is not open again;
 - `answers.md`: what the author did about each, with commit and evidence;
-- `revisions.md`: for each PR the commit reviewed last, the commit now, every push in between with its commits, and where each changed file comes from: `own` the change's, `target` the target branch's, `both`;
+- `revisions.md`: for each PR the commit reviewed last, the commit now, every push in between with its commits, and where each changed file comes from: `own` the change's, `target` the target branch's, `both`, or `unknown` where nobody could tell. Treat that as the change's own;
 - `own-<i>.patch`: PR `<i>`'s change since the commit reviewed last, without the files that only the target branch changed;
 - `target-<i>.patch`: the rest of that change, which came from the target branch. It is no part of a repair;
 - `resolution-<i>.patch`: how the PR's merges differ from what git makes of their parents, where they do;

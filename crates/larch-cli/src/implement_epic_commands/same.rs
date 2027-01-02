@@ -103,6 +103,15 @@ impl LocalGit {
         Ok(!bases.is_empty())
     }
 
+    /// Whether the two commits are known to have several merge bases.
+    fn has_several(&self, left: &str, right: &str) -> bool {
+        let ids =
+            id(&self.repository, left).and_then(|left| Ok((left, id(&self.repository, right)?)));
+        ids.is_ok_and(|(left, right)| {
+            (self.repository.merge_bases(&left, &right)).is_ok_and(|bases| bases.len() > 1)
+        })
+    }
+
     /// A commit of the clone, as a full id.
     fn commit(&self, name: &str, what: &str) -> Result<String, String> {
         Self::peeled(&self.repository, name, "commit").map_err(|error| {
@@ -290,15 +299,13 @@ pub fn same(args: &SameArgs) -> Verb {
 ///
 /// # Errors
 /// The comparison could not be made: a name that is no full commit id, a
-/// failed fetch, a commit the project hasn't got, which is not found, or an ambiguous
-/// merge base or another reason in the commits themselves, which is rejected.
+/// failed fetch, a commit the project hasn't got, which is not found, or several
+/// merge bases, which have a kind of their own.
 pub(super) fn first_same(
     source: &ObjectSource,
     pairs: &[(String, String)],
 ) -> Result<Option<usize>, Failure> {
     let other = |why| Failure::new(FailureKind::Other, why);
-    // Every commit is there by then, so asking again gives the same.
-    let lasting = |why| Failure::new(FailureKind::Rejected, why);
     let recorded = match &source.target {
         Target::Branch(_) => None,
         Target::Commit(commit) => Some(commit),
@@ -327,7 +334,17 @@ pub(super) fn first_same(
                 }
                 let git = LocalGit::open(bare.dir()).map_err(other)?;
                 for (index, (reviewed, head)) in commits.iter().enumerate() {
-                    let judged = same::judge(&git, &target, reviewed, head).map_err(lasting)?;
+                    let judged = same::judge(&git, &target, reviewed, head).map_err(|why| {
+                        // Nothing else lasts for certain.
+                        if [reviewed, head]
+                            .iter()
+                            .any(|it| git.has_several(it, &target))
+                        {
+                            Failure::new(FailureKind::SeveralBases, why)
+                        } else {
+                            other(why)
+                        }
+                    })?;
                     if judged == same::Verdict::Same {
                         return Ok(Some(index));
                     }

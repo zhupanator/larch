@@ -1613,9 +1613,17 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     fn a_comparison_that_fails_refuses_no_lift() {
         for kind in KINDS {
             let gone = Some(FailureKind::RelatedNotFound);
-            // Several merge bases.
-            let never = Some(FailureKind::Rejected);
-            for (failures, lasting) in [(1, None), (9, None), (9, gone), (9, never)] {
+            let bases = Some(FailureKind::SeveralBases);
+            // GitHub gives each GraphQL error as this one, a passing one too.
+            let passing = Some(FailureKind::Rejected);
+            for (failures, kind_of) in [
+                (1, None),
+                (1, passing),
+                (9, None),
+                (9, passing),
+                (9, gone),
+                (9, bases),
+            ] {
                 let (lifted, head) = (sha('a'), sha('b'));
                 let lifting = Lifting::at(kind, StepKind::Issue, By::Answer, &head, &lifted);
                 let dir = lifting.world.run.step_dir("s1").expect("dir");
@@ -1624,7 +1632,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                     lifting.pr
                 );
                 fs::write(dir.join("carry-1.txt"), carry).expect("carry");
-                let failure = Failure::new(lasting.unwrap_or(FailureKind::Other), "no comparison");
+                let failure = Failure::new(kind_of.unwrap_or(FailureKind::Other), "no comparison");
                 let mut state = lifting.world.forge.state();
                 state.trees.insert(lifted, "new".into());
                 state.trees.insert(head.clone(), "new".into());
@@ -1636,14 +1644,14 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                 let step = table.get("s1").expect("step");
                 let forge = lifting.world.dyn_forge();
                 let answer = block_on(authorize(forge, run, step, &row, &head));
-                let expected = match (failures, lasting) {
+                let expected = match (failures, kind_of) {
                     (1, _) => matches!(answer, Authorized::Yes(_)),
-                    (_, None) => {
+                    (_, None | Some(FailureKind::Rejected)) => {
                         matches!(&answer, Authorized::Unread(why) if why.contains("no comparison"))
                     }
                     (_, Some(_)) => matches!(answer, Authorized::NotCarried(_)),
                 };
-                assert!(expected, "{kind:?} {failures} {lasting:?}: {answer:?}");
+                assert!(expected, "{kind:?} {failures} {kind_of:?}: {answer:?}");
             }
         }
     }

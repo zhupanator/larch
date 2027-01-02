@@ -47,6 +47,19 @@
         "-z",
         "-M50%",
         "03c4435e66692701551ddb6755fa4dd352e44a0e",
+        "3dba27348d1f0a424c5bce3b0ae26966d0d22a75"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b110.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "03c4435e66692701551ddb6755fa4dd352e44a0e",
         "4aae58239df071fbd638410f4f818e0e00cf7e39"
       ],
       "code": 0,
@@ -142,6 +155,32 @@
       ],
       "code": 0,
       "stdout": "3\t0\tlib/b131.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "3aa9397e7b6fc0c851d209526ee09b203c957224",
+        "26e3127882202eb0b26004ac460d392d2db90065"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b112.ex\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "3dba27348d1f0a424c5bce3b0ae26966d0d22a75",
+        "3aa9397e7b6fc0c851d209526ee09b203c957224"
+      ],
+      "code": 0,
+      "stdout": "3\t0\tlib/b111.ex\u0000"
     },
     {
       "arguments": [

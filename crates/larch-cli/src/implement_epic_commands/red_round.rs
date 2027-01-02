@@ -412,7 +412,7 @@ fn write_findings(dir: &Path, round: u32, short: &str) -> Result<&'static str, S
 }
 
 /// The PRs' heads whose CI a rerun turned green, each with the last red round before.
-const PASSED: &str = "passed-ci";
+pub(super) const PASSED: &str = "passed-ci";
 
 /// Keep that the CI of `subject` is green at `head`: what failed there before is no
 /// fault to repair any more.

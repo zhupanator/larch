@@ -1537,6 +1537,31 @@ mod grand_resolution_tests {
         play.steps().remove(0).1
     }
 
+    /// What a child left of its issue is a part of the remedy: nobody checks it, or goes on
+    /// to the next choice, before all of it landed.
+    #[test]
+    fn a_remedy_waits_for_what_its_child_left() {
+        let play = Play::new(ForgeKind::GitHub, Script::new());
+        let n = play.names();
+        let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+        let step = first_child(&play);
+        play.set(&step.name, StepState::Done, &[play.pr(n.app, 101)]);
+        let run = &play.epic.world.run;
+        let mut table = run.table().expect("table");
+        let mut rest = Step::new("rest", StepKind::Issue, step.issue.as_deref());
+        rest.state = StepState::Todo;
+        table.steps.push(rest);
+        run.save_table(&table).expect("table");
+        assert!(!play.has_work());
+        play.job().expect("grand-resolve");
+        assert!(!play.answer(), "nobody is asked");
+        let rest = play.pr(n.app, 102);
+        play.set("rest", StepState::Done, std::slice::from_ref(&rest));
+        play.play();
+        assert_eq!(play.went("h1"), [(Choice::Repair, "done")]);
+        assert!(play.series("h1").operations[0].prs.contains(&rest));
+    }
+
     /// Whoever dropped the child: no PR of it lands later, and what landed is checked.
     #[test]
     fn what_a_dropped_child_landed_is_checked_and_the_rest_is_closed() {
@@ -1886,6 +1911,40 @@ none
             let told = play.told("h1");
             assert!(told.iter().any(|it| it.means == Means::Private), "{told:?}");
         }
+    }
+
+    /// What holds the rest of a note's issue ends with it when the harm becomes private.
+    #[test]
+    fn the_rest_of_a_note_that_became_private_ends_too() {
+        let mut script = Script::new();
+        script.wants = Box::new(|_, _| "");
+        let play = Play::new(ForgeKind::GitHub, script);
+        let n = play.names();
+        let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+        let step = first_child(&play);
+        play.set(&step.name, StepState::Done, &[play.pr(n.app, 101)]);
+        let run = &play.epic.world.run;
+        let mut table = run.table().expect("table");
+        table
+            .steps
+            .push(Step::new("rest", StepKind::Issue, step.issue.as_deref()));
+        run.save_table(&table).expect("table");
+        let pr = play.pr(n.app, 102);
+        let forge = &play.epic.world.forge;
+        forge.add_change(&pr, "docs", HEAD);
+        play.set("rest", StepState::Agreed, std::slice::from_ref(&pr));
+        play.found("late-1-R1-B001", &[n.app], LOST);
+        let own = epic_snapshot::folder(run).join("@closing.late-2/outcome.json");
+        let text = fs::read_to_string(&own).expect("text");
+        let mut done: LateChecked = read("outcome.json", &text).expect("a check");
+        done.harms[0].private = true;
+        fs::write(own, write(&done).expect("text")).expect("outcome");
+        for _ in 0..2 {
+            play.job().expect("grand-resolve");
+        }
+        assert_eq!(forge.state().changes[&pr].state, ChangeState::Closed);
+        let table = run.table().expect("table");
+        assert_eq!(table.get("rest").expect("step").state, StepState::Dropped);
     }
 
     /// One project's part is private and stays as it was written, while another child

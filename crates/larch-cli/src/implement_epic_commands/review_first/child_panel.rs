@@ -42,6 +42,7 @@ use crate::{
     },
     review_engine_commands::{
         child_rounds::Child,
+        confirming::keep_demands,
         driving::{Admit, Out, missed},
         keeping::{Keeper, REVIEWS, Shown},
         outages::{GivenUp, begins, calls_in, given_up, question, told},
@@ -778,6 +779,9 @@ impl<'a> Round<'a> {
         let revisions = inputs.fixed.revisions();
         let demands = (hands.works).then(|| demands_at(self.run, self.step, &revisions));
         let demands = demands.flatten();
+        if let Some(demands) = &demands {
+            keep_demands(&self.dir, &self.place, demands)?;
+        }
         let books = Books::of(self)?;
         let root = self.root();
         let (_, _, launch) = hands.calls;

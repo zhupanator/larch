@@ -5,15 +5,14 @@
 //! them are changed together: the names in each, and then each digest of one
 //! whose text became another.
 
-use super::{Change, names_in, unfinished::RECORDING};
+use super::{Change, names_in, unfinished::RECORDING, write_atomic, wrote};
 use crate::{
-    implement_epic_commands::{lasting, red_round::PASSED},
+    implement_epic_commands::{lasting, red_round::PASSED, review_first::child_review::MATERIAL},
     review_engine_commands::{
         child_rounds::folders,
         confirming::{DEMANDED, DEMANDED_MERGE},
         driving::{ASKED, STAGE},
-        keeping::{CUT, POSTED, REVIEWS},
-        sorting::MATERIAL,
+        keeping::{CUT, Cut, POSTED, REVIEWS},
     },
 };
 use larch_core::{
@@ -23,6 +22,7 @@ use larch_core::{
         relocation::{rename_project, rename_values},
     },
     review_engine::{
+        confirmed::ASKED as ASKED_BESIDE,
         record::{take, write},
         repairs::Push,
         subject::Digest,
@@ -71,7 +71,7 @@ impl Change {
     /// The records of the reviews in the runs `roots`, and those that the loop's
     /// lasting `place` has of its steps.
     pub(super) fn reviews(&mut self, roots: &[PathBuf], place: &Path) -> Result<(), String> {
-        let mut files = Vec::new();
+        let (mut files, mut reviews) = (Vec::new(), Vec::new());
         for root in roots {
             for step in names_in(&root.join("steps"))? {
                 let dir = root.join("steps").join(&step);
@@ -79,7 +79,9 @@ impl Change {
                     self.file(&dir.join(PASSED), Self::renamed)?;
                 }
                 in_step(&dir, &mut files)?;
-                below(&root.join(REVIEWS).join(&step), &mut files)?;
+                let answers = root.join(REVIEWS).join(&step);
+                below(&answers, &mut files)?;
+                reviews.push(answers);
             }
         }
         if let Some(steps) = lasting::all_steps(place) {
@@ -94,6 +96,16 @@ impl Change {
             };
         }
         settle(&mut files);
+        // First of all: what the changes have of these is from before now.
+        for answers in reviews {
+            let is_of = |file: &File| file.was != file.now && file.path.starts_with(&answers);
+            if self.write && files.iter().any(is_of) {
+                let text = serde_json::to_string(&Cut::default());
+                let text = text.map_err(|error| error.to_string())?;
+                write_atomic(&answers.join(CUT), &text)?;
+                wrote()?;
+            }
+        }
         // One that names another is written before it. So after a break the other still
         // has the text whose digest tells what its name becomes.
         files.sort_by_key(|file| std::cmp::Reverse(file.pass));
@@ -125,9 +137,15 @@ fn in_step(dir: &Path, files: &mut Vec<File>) -> Result<(), String> {
 fn below(dir: &Path, files: &mut Vec<File>) -> Result<(), String> {
     for name in names_in(dir)? {
         let path = dir.join(&name);
-        if path.is_dir() && !path.is_symlink() && name != STAGE {
+        if name == STAGE {
+            // Of what a call was given, only what it was asked beside its own work.
+            let asked = path.join(ASKED_BESIDE);
+            if asked.is_file() {
+                record(&asked, files)?;
+            }
+        } else if path.is_dir() && !path.is_symlink() {
             below(&path, files)?;
-        } else if ![POSTED, CUT, STAGE].contains(&name.as_str()) {
+        } else if ![POSTED, CUT].contains(&name.as_str()) {
             record(&path, files)?;
         }
     }
@@ -146,7 +164,10 @@ fn record(path: &Path, files: &mut Vec<File>) -> Result<(), String> {
         Err(error) if error.kind() == ErrorKind::InvalidData => return Ok(()),
         Err(error) => return Err(failed(error)),
     };
-    if was.starts_with(['{', '[']) || path.ends_with(ASKED) || path.ends_with(MATERIAL) {
+    let is_text = [ASKED, ASKED_BESIDE, MATERIAL]
+        .iter()
+        .any(|name| path.ends_with(name));
+    if was.starts_with(['{', '[']) || is_text {
         files.push(File {
             path: path.to_owned(),
             now: was.clone(),

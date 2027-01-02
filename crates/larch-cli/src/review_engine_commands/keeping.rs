@@ -23,7 +23,6 @@ use crate::{
 use larch_core::{
     implement_epic::{
         forge::{FailureKind, RunForge},
-        inputs::RENAMED_FILE,
         rounds::{IdComment, order_key},
         table::project_of,
     },
@@ -66,16 +65,14 @@ pub const DESCRIBED: &str = "descriptions.json";
 
 /// What the review's pull request is known to have: a digest for each file's name.
 pub const POSTED: &str = "posted.json";
-/// Which comments are from before a repository of the run moved.
+/// Which comments are from before a repository of the run moved: a [`Cut`].
 pub const CUT: &str = "moved.json";
 
-/// See [`CUT`].
-#[derive(Deserialize, Serialize)]
-struct Cut {
-    /// The digest of the changes of name that it is of.
-    names: Digest,
-    /// The last comment from before.
-    last: String,
+/// The last comment from before, empty where there was none. `None` until the first post
+/// since the move looks for it.
+#[derive(Default, Deserialize, Serialize)]
+pub struct Cut {
+    last: Option<String>,
 }
 
 /// The files of a round in the step's directory that nothing else of the review gives.
@@ -516,7 +513,7 @@ impl Keeper<'_> {
             Ok(left)
         };
         let (comments, account) = posts(forge, target).await?;
-        self.moved((target, &before), &comments)?;
+        self.moved(&comments)?;
         let comments = self.counted(comments)?;
         let there = self.restored(self.unit, &comments, &account)?;
         let due = left(&there)?;
@@ -639,8 +636,10 @@ impl Keeper<'_> {
 
     /// Those of `comments` that count: all but what [`Self::moved`] noted.
     fn counted(&self, mut comments: Vec<IdComment>) -> Result<Vec<IdComment>, String> {
-        if let Some(cut) = self.cut()? {
-            comments.retain(|it| order_key(0, &it.id) > order_key(0, &cut.last));
+        if let Some(last) = self.cut()?.and_then(|cut| cut.last)
+            && !last.is_empty()
+        {
+            comments.retain(|it| order_key(0, &it.id) > order_key(0, &last));
         }
         Ok(comments)
     }
@@ -653,31 +652,16 @@ impl Keeper<'_> {
         text(&file)?.map(read).transpose()
     }
 
-    /// Note the last of `comments` as one from before a repository of the run moved, once for
-    /// each move, when nothing was `posted` on `target` since. The records here have the new
-    /// name, and go there whole: what they don't go on from is no other machine's.
-    fn moved(
-        &self,
-        (target, posted): (&str, &BTreeMap<String, String>),
-        comments: &[IdComment],
-    ) -> Result<(), String> {
-        let run = self.root.parent();
-        let names = run.map_or(Ok(None), |run| text(&run.join(RENAMED_FILE)))?;
-        let (Some(names), Some(last)) =
-            (names, comments.iter().max_by_key(|it| order_key(0, &it.id)))
-        else {
-            return Ok(());
-        };
-        let of = format!("{target} ");
-        let names = Digest::of(&names);
-        if posted.keys().any(|name| name.starts_with(&of))
-            || self.cut()?.is_some_and(|cut| cut.names == names)
-        {
+    /// Note the last of `comments` as one from before a repository of the run moved, when
+    /// this is the first post since. The records here have the new name, and go there whole:
+    /// what they don't go on from is no other machine's.
+    fn moved(&self, comments: &[IdComment]) -> Result<(), String> {
+        if self.cut()?.is_none_or(|cut| cut.last.is_some()) {
             return Ok(());
         }
+        let last = comments.iter().max_by_key(|it| order_key(0, &it.id));
         let cut = Cut {
-            names,
-            last: last.id.clone(),
+            last: Some(last.map_or_else(String::new, |it| it.id.clone())),
         };
         let text = serde_json::to_string(&cut).map_err(|error| error.to_string())?;
         keep(&self.answers(), CUT, text.as_bytes())

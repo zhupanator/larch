@@ -92,7 +92,7 @@ pub fn rename_values(text: &str, from: &str, to: &str) -> String {
         let rest = &text[start + quoted.len()..];
         let end = match rest.as_bytes().first() {
             Some(b'#' | b'!') => rest[1..].trim_start_matches(|it: char| it.is_ascii_digit()),
-            Some(b'@') => rest.trim_start_matches(|it: char| it != '"' && it != '\\'),
+            Some(b'@') => &rest[within_string(rest)..],
             _ => rest,
         };
         if end.starts_with('"') && !text[..start].ends_with('\\') {
@@ -135,6 +135,18 @@ fn ends(after: &str) -> bool {
     }
 }
 
+/// The length of `text`, which is within a JSON string, up to the end of that.
+fn within_string(text: &str) -> usize {
+    let mut is_escaped = false;
+    text.bytes()
+        .position(|it| {
+            let ends = it == b'"' && !is_escaped;
+            is_escaped = it == b'\\' && !is_escaped;
+            ends
+        })
+        .unwrap_or(text.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Relocation, rename_project, rename_values};
@@ -171,8 +183,8 @@ mod tests {
 
     #[test]
     fn only_a_whole_value_of_a_record_is_changed() {
-        let text = r#"{"of": "o/r#5", "on": ["o/r", "o/r!7", "o/r@keep"], "o/r#5": 1, "why": "in o/r#5", "says": "\"o/r\"", "not": ["o/r-2", "o/r#x"]}"#;
-        let wanted = r#"{"of": "n/w#5", "on": ["n/w", "n/w!7", "n/w@keep"], "n/w#5": 1, "why": "in o/r#5", "says": "\"o/r\"", "not": ["o/r-2", "o/r#x"]}"#;
+        let text = r#"{"of": "o/r#5", "on": ["o/r", "o/r!7", "o/r@keep", "o/r@a\"b"], "o/r#5": 1, "why": "in o/r#5", "says": "\"o/r\"", "not": ["o/r-2", "o/r#x"]}"#;
+        let wanted = r#"{"of": "n/w#5", "on": ["n/w", "n/w!7", "n/w@keep", "n/w@a\"b"], "n/w#5": 1, "why": "in o/r#5", "says": "\"o/r\"", "not": ["o/r-2", "o/r#x"]}"#;
         assert_eq!(rename_values(text, "o/r", "n/w"), wanted);
         assert_eq!(rename_values(wanted, "o/r", "n/w"), wanted);
     }

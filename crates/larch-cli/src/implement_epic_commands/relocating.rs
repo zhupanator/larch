@@ -763,7 +763,8 @@ impl Change {
         let mut place = dir.to_path_buf();
         if self.write {
             // Before anything is written where they were.
-            if let Some((from, to)) = &records
+            if self.begun
+                && let Some((from, to)) = &records
                 && lasting::broke_off((from, to))
             {
                 lasting::relocate(dir, (from, to))?;

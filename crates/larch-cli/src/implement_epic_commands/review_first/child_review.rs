@@ -47,11 +47,14 @@ use larch_core::{
         repairs::{Repairs, asked},
         rounds::Next,
         searching::{collect, staged},
-        sorting::{Material as SortMaterial, PART_TOKENS},
+        sorting::{Material as SortMaterial, PART_TOKENS, Plan},
         subject::{Assignment, Commit, Digest, Party, Place, Revision},
     },
 };
-use std::{collections::BTreeMap, fs};
+use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path};
+
+/// What the judge of a round was given: the scope, and each file by its digest.
+pub const MATERIAL: &str = "sorting-material.txt";
 
 /// With what the review goes on.
 pub(super) struct Hands<'a> {
@@ -446,6 +449,9 @@ impl Round<'_> {
         let holds = |id: &str| books.account.holds(id);
         let (_, _, launch) = hands.calls;
         let demands = demands_at(self.run, self.step, &repairs.revisions);
+        if let Some(demands) = demands.as_ref().filter(|_| hands.works) {
+            confirming::keep_demands(&self.dir, &self.at(round), demands)?;
+        }
         let with = Cover {
             dir: &dir,
             panel: &self.panel,
@@ -529,7 +535,9 @@ impl Round<'_> {
         keep_claims(&self.dir, claims)?;
         if hands.works {
             // The judge's call goes by the claims and the plan, so they are there first.
-            sorting::begin(&asked)?;
+            if let Some(plan) = sorting::begin(&asked)? {
+                keep_material(asked.dir, asked.material, &plan)?;
+            }
             self.posted(inputs)?;
         }
         let sorted = sorting::sort(&asked, launch)?;
@@ -706,6 +714,7 @@ impl Round<'_> {
         if let Some(confirmed) = ended {
             return self.confirmed(round, &demands, &confirmed);
         }
+        confirming::keep_demands(&self.dir, &self.at(round), &demands)?;
         let books = Books::of(self)?;
         let holds = |id: &str| books.account.holds(id);
         let (_, _, launch) = hands.calls;
@@ -767,11 +776,24 @@ impl Round<'_> {
     ) -> Result<Stand, String> {
         let root = self.root();
         self.keeper(&root).keep(confirmed)?;
-        confirming::keep_demands(&self.dir, &self.at(round), demands)?;
         keep_confirmed(&self.dir, confirmed)?;
         let opens = confirming::confirmed(&self.dir, &self.at(round), demands);
         Ok(opens.map_or_else(Stand::Blocked, |()| Stand::Agreed(round)))
     }
+}
+
+/// Keep in `dir` the text of a judge's `material` whose digest `plan` has: where a
+/// repository moves, its present name goes into both. The text is as the plan's own digest
+/// spells it, and one that isn't is not kept.
+fn keep_material(dir: &Path, material: &SortMaterial<'_>, plan: &Plan) -> Result<(), String> {
+    let mut all = format!("{}\n{:?}\n", material.scope, material.spec);
+    for (name, text) in material.files {
+        let _ = writeln!(all, "{name} {}", Digest::of(text));
+    }
+    if Digest::of(&all) != plan.material {
+        return Ok(());
+    }
+    keep(dir, MATERIAL, all.as_bytes())
 }
 
 fn whole() -> Result<Assignment, String> {

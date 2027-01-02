@@ -17,13 +17,13 @@ use super::{
 use crate::review_engine::{
     checked::{Checked, Verdict},
     claims::Inventory,
-    discussion::{Earlier, Sources},
-    left::Cause,
+    left::{self, Cause},
     localizing::{defects, title},
     material::AGAIN,
     record::Record,
     repairs::{Answer, Due, Fix, Repairs, Shown, inset},
-    settled::Settlement,
+    settled::{Settled, Settlement},
+    settling::Earlier,
     subject::{Commit, Evidence, EvidenceKind, ItemId, Place, Revision, Severity, Unit, distinct},
 };
 use serde::{Deserialize, Serialize};
@@ -182,7 +182,10 @@ pub(super) fn left_due(one: &Carried, number: usize) -> Result<(Due, String), St
     }
     let severity = match &one.what {
         Handed::Open(open) => open.severity,
-        Handed::Disagreement(one) => one.severity().unwrap_or(Severity::Blocking),
+        Handed::Disagreement(left::Carried {
+            outcome: Settled::Repair { severity, .. },
+            ..
+        }) => *severity,
         _ => Severity::Blocking,
     };
     let kind = match &one.what {
@@ -321,10 +324,7 @@ impl Subject {
                 one.cases = one.all_cases().to_vec();
                 one.cases.push(CRITERIA.to_owned());
             }
-            let mut what = format!(
-                "It was to be repaired like this: {}",
-                told.repair.text().trim()
-            );
+            let mut what = format!("It was to be repaired like this: {}", told.repair.trim());
             if !told.fell_short.is_empty() {
                 let _ = write!(what, "\n{}", said(&told.fell_short));
             }
@@ -468,27 +468,27 @@ pub struct Confirmed {
 /// Records that don't belong together.
 pub fn confirmed(
     settlement: &Settlement,
-    sources: &Sources<'_>,
+    inventory: &Inventory,
     known: &[Earlier],
 ) -> Result<Vec<Confirmed>, String> {
     let mut all: Vec<Confirmed> = Vec::new();
-    for defect in defects(settlement)? {
+    for defect in defects(settlement) {
         let item = defect.item;
         let name = item.known.as_ref().unwrap_or(&item.id);
         let claims = item.claims.iter();
-        let mut claims = claims.filter_map(|it| sources.inventory.claim(&it.claim));
+        let mut claims = claims.filter_map(|it| inventory.claim(&it.claim));
         let older = claims.any(|it| it.older.is_some());
         // Two items can be one earlier defect.
         if let Some(there) = all.iter_mut().find(|it| it.defect == *name) {
             there.older |= older;
             continue;
         }
-        let due = Due::of(item, sources)?.ok_or_else(|| format!("{name} is no defect"))?;
+        let due = Due::of(item).ok_or_else(|| format!("{name} is no defect"))?;
         all.push(Confirmed {
             defect: name.clone(),
             known: item.known.is_some(),
-            private: private_item(item, (settlement, sources), known)?,
-            title: title(item, sources).ok_or_else(|| format!("{name} has no claim"))?,
+            private: private_item(item, (settlement, inventory), known)?,
+            title: title(item, inventory).ok_or_else(|| format!("{name} has no claim"))?,
             due,
             older,
         });

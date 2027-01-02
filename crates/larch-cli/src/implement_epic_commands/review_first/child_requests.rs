@@ -20,8 +20,8 @@ use crate::{
     },
     review_engine_commands::{
         child_rounds::{Child, folder, keep_repairs},
-        discussing::Held,
         driving::{keep, text},
+        settling::{contest, ground},
     },
 };
 use larch_adapters::GixRepository;
@@ -30,14 +30,11 @@ use larch_core::{
     implement_epic::red_round::RedRound,
     redact_issue_text_outbound,
     review_engine::{
-        claims::Inventory,
-        discussion::{Discussion, Seat},
         left::Cause,
-        panel::{Level, Right},
-        record::{RecordRef, write},
-        repairs::{Answer, Due, Repairs, answered, asked, form, refusal},
+        repairs::{Answer, Due, Repairs, answered, asked, contested, form, refusal},
         rounds::{Next, Round as Records},
-        subject::{Commit, Digest, Evidence, EvidenceKind, Party, Place, Revision, Severity},
+        settled::Contested,
+        subject::{Commit, Digest, Evidence, EvidenceKind, Place, Revision, Severity},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -46,9 +43,6 @@ use std::{
     fmt::Write as _,
     path::{Path, PathBuf},
 };
-
-/// Who answers for the step.
-const OWNER: &str = "owner";
 
 /// Something that the review can't go on without.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -79,26 +73,6 @@ fn short(text: &str) -> String {
 }
 
 impl Request {
-    /// The request in `file`, which asks for the lead's positions in `exchange` of
-    /// round `round`, or for its choice.
-    pub(super) fn of_discussion(
-        round: u8,
-        exchange: Option<u8>,
-        file: PathBuf,
-    ) -> Result<Self, String> {
-        let asks = text(&file)?.ok_or_else(|| format!("{}: it is gone", file.display()))?;
-        let digest = short(&asks);
-        Ok(Self {
-            id: exchange.map_or_else(
-                || format!("choice-{round}-{digest}"),
-                |exchange| format!("position-{round}-{exchange}-{digest}"),
-            ),
-            evidence: file,
-            repairs: false,
-            round,
-        })
-    }
-
     /// How a host has it answered: who may, with which command.
     pub(super) fn lines(&self, args: &ReviewFirstArgs, inputs: &Inputs) -> Vec<String> {
         let clones = if self.repairs {
@@ -130,23 +104,13 @@ impl Request {
     }
 }
 
-/// What a request's name says it is of.
-enum Named<'a> {
-    /// The round, the exchange, or none for the choice, and the digest.
-    Discussion(u8, Option<u8>, &'a str),
-    Repair(u8),
-}
-
-fn named(id: &str) -> Option<Named<'_>> {
+/// The round whose repairs the request `id` asks for.
+fn named(id: &str) -> Option<u8> {
     let parts: Vec<&str> = id.split('-').collect();
-    Some(match parts.as_slice() {
-        ["position", round, exchange, digest] => {
-            Named::Discussion(round.parse().ok()?, Some(exchange.parse().ok()?), digest)
-        }
-        ["choice", round, digest] => Named::Discussion(round.parse().ok()?, None, digest),
-        ["repair", round, _] => Named::Repair(round.parse().ok()?),
-        _ => return None,
-    })
+    match parts.as_slice() {
+        ["repair", round, _] => round.parse().ok(),
+        _ => None,
+    }
 }
 
 fn wanted_file(id: &str) -> String {
@@ -154,32 +118,6 @@ fn wanted_file(id: &str) -> String {
 }
 
 impl Round<'_> {
-    /// Ask the discussion of `inventory` something, begun now if it wasn't.
-    pub(super) fn discussed<T>(
-        &self,
-        inventory: &Inventory,
-        ask: impl FnOnce(&Held<'_>) -> Result<T, String>,
-    ) -> Result<T, String> {
-        let mut seats = Vec::new();
-        for one in self.panel.reviewers() {
-            let role = &one.role;
-            if role.level == Level::Child && role.may(Right::Negotiate) && role.covers.is_none() {
-                let role = Party::new(role.id)?;
-                let stand_in = self.panel.substitute(&role);
-                seats.push(Seat {
-                    stand_in: stand_in.map(|it| Party::new(it.role.id)).transpose()?,
-                    role,
-                });
-            }
-        }
-        let claims = RecordRef::of(inventory, &write(inventory)?);
-        let discussion = Discussion::new(claims, Party::new(OWNER)?, seats)?;
-        let root = self.root();
-        let dir = self.keeper(&root).discussion(inventory.place.round);
-        std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-        ask(&Held::open(&dir, discussion, inventory)?)
-    }
-
     /// The failed jobs and checks, and the conflicts, that nobody answered yet
     /// where the PRs stand.
     pub(super) fn outside(&self, child: &Child) -> Result<Vec<Due>, String> {
@@ -280,6 +218,7 @@ impl Round<'_> {
             }
             asks.push_str("\n# The form of the answer\n\n");
             asks.push_str("Every heading once: an answer goes for every head and directory named below it. A job alone may be left instead: `## job <name>. left: infrastructure: <why>`, or `target` or `unrepaired` in its place. Of a red CI job's faults some alone may be left, by a line `left: r<n>-g<k> f<l>, r<n>-g<k> f<l>: <why>` under its `fixed in`, with the names that `red-<n>.md` gives them. Where no focused test shows a repair, a line `no test: <why>` says so. `failed`, `nearby` and `recovery` can be `none: <why>`. Where a PR's description alone had to change, change it, push an empty commit that says so (`git commit --allow-empty`), and name that one: the check reads the description as it is then.\n\n");
+            asks.push_str("Contest first what you hold to be wrong, before you repair anything: a file with nothing but `## <item>. contested: <a fact that the discussion below doesn't have, with its file and line>` for each such item. Two engineers test it once, and what is then asked you repair. An item is contested once, and not again after a repair.\n\n");
             asks.push_str(&form(&wanted.due));
             keep(&dir, &wanted_file(&id), record.as_bytes())?;
             keep(&dir, &format!("request-{id}.md"), asks.as_bytes())?;
@@ -312,41 +251,33 @@ impl Round<'_> {
             )
         })?;
         let child = Child::load(&self.dir, &self.place)?;
-        match named(id) {
-            Some(Named::Discussion(round, exchange, digest)) => {
-                self.answer_discussion(&child, id, (round, exchange, digest), &answer)?;
-                Ok(Vec::new())
-            }
-            Some(Named::Repair(round)) => {
-                self.answer_repair(&child, (args, inputs), (id, round), &answer)
-            }
-            None => Err(format!("`{id}` is no request's name")),
-        }
+        let round = named(id).ok_or_else(|| format!("`{id}` is no request's name"))?;
+        self.answer_repair(&child, (args, inputs), (id, round), &answer)
     }
 
-    fn answer_discussion(
+    /// Keep what the owner contests of the settled round that `wanted` asks to repair,
+    /// once and before any repair: the two voices test its facts in one exchange.
+    fn answer_contest(
         &self,
         child: &Child,
-        id: &str,
-        (round, exchange, digest): (u8, Option<u8>, &str),
-        answer: &str,
+        inputs: &Inputs,
+        (id, wanted): (&str, &Wanted),
+        answer: Result<Vec<Contested>, Vec<String>>,
     ) -> Result<(), String> {
-        let unknown =
-            || format!("nothing on record asked `{id}`: call without --request for what is open");
-        let of = usize::from(round).checked_sub(1);
-        let records = of
-            .and_then(|of| child.rounds().get(of))
-            .ok_or_else(unknown)?;
-        let inventory = records.claims.as_ref().ok_or_else(unknown)?;
-        self.discussed(inventory, |held| {
-            let asks = text(&held.request(exchange))?.ok_or_else(unknown)?;
-            if short(&asks) != digest {
-                return Err(unknown());
-            }
-            exchange.map_or_else(
-                || held.lead_chooses(answer).map(drop),
-                |exchange| held.lead_answers(exchange, answer),
-            )
+        let items = answer.map_err(|faults| refusal(&faults))?;
+        let place = &wanted.place;
+        let records = &child.rounds()[usize::from(place.round) - 1];
+        if !records.repairs.is_empty() {
+            return Err(format!(
+                "{id}: an item is contested before the round's first repair, and that is made"
+            ));
+        }
+        let claims = (records.claims.as_ref()).ok_or("the round has no claims")?;
+        let root = self.root();
+        let dir = folder(&self.dir, place.round);
+        self.with_ground(child, inputs, claims, |material, lines| {
+            let keeper = self.keeper(&root);
+            contest((&keeper, &dir, place), &ground(material, lines), items)
         })
     }
 
@@ -366,6 +297,10 @@ impl Round<'_> {
             .rounds()
             .get(usize::from(round) - 1)
             .ok_or_else(unknown)?;
+        if let Some(facts) = contested(&wanted.due, answer) {
+            self.answer_contest(child, inputs, (id, &wanted), facts)?;
+            return Ok(Vec::new());
+        }
         // Each push went from where the one before it stood.
         let stood = |push: usize| stands(records, push);
         for (number, push) in records.repairs.iter().enumerate() {

@@ -252,6 +252,8 @@ const RULES: &str = "Rules:";
 const AT: &str = "at:";
 const OLDER: &str = "older:";
 const READ: &str = "read:";
+/// Begins the one line of an answer that is no review.
+const UNREAD: &str = "unread:";
 const NONE: &str = "result: none";
 
 /// The form of a search's answer about `revisions`, with the part on what the
@@ -288,6 +290,15 @@ pub fn read_answer(
 ) -> Result<Findings, Fault> {
     let lines = about(answer, revisions)?;
     let fault = |why: &str| Fault::new(why.to_owned());
+    if lines[1..]
+        .iter()
+        .find(|it| !it.trim().is_empty())
+        .is_some_and(|it| it.starts_with(UNREAD))
+    {
+        return Err(fault(
+            "you could not read what you need to review the change",
+        ));
+    }
     let (count, body) = lines[1..]
         .split_last()
         .ok_or_else(|| fault("the answer holds no finding and no `result: none`"))?;
@@ -301,8 +312,10 @@ pub fn read_answer(
         .ok_or_else(|| fault("no `read:` line names the files you read completely"))?;
     let (body, read) = body.split_at(read_at);
     let read = read_list(read);
-    if read.is_empty() {
-        return Err(fault("the `read:` line names nothing"));
+    if read.iter().all(|it| is_nothing(it)) {
+        return Err(fault(
+            "the `read:` line names no file, and who read nothing reviewed nothing",
+        ));
     }
     let part = (0..body.len())
         .rev()
@@ -372,6 +385,13 @@ pub fn read_answer(
 fn heading(line: &str) -> Option<(usize, &str)> {
     let (number, title) = line.strip_prefix("### ")?.split_once('.')?;
     Some((number.parse().ok()?, title))
+}
+
+/// Whether `name` in a list of files says that there is none.
+fn is_nothing(name: &str) -> bool {
+    let first = name.split_whitespace().next().unwrap_or_default();
+    let first = first.trim_matches(|it: char| !it.is_alphanumeric());
+    ["", "none", "nothing", "n/a", "no"].contains(&&*first.to_lowercase())
 }
 
 /// The files of a `read:` line and of those below it.

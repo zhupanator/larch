@@ -46,7 +46,7 @@ use crate::{
         keeping::{Keeper, REVIEWS, Shown},
         outages::{GivenUp, begins, calls_in, given_up, question, told},
         searching::{Asked, Ends, bound, first_call, lines as ended, search},
-        sorting::Launcher,
+        settling::Launcher,
     },
 };
 use larch_adapters::runtime::LarchRuntime;
@@ -117,17 +117,17 @@ pub(super) struct Round<'a> {
 /// Where one look left the review.
 pub struct Looked {
     pub outcome: Outcome,
-    /// What the owner is asked now, beside a job too.
+    /// What the owner is asked now.
     pub request: Option<Request>,
     /// Why the review can't go on by itself, `None` while a job of it works.
     pub stand: Option<Stand>,
 }
 
 impl Looked {
-    const fn works(outcome: Outcome, request: Option<Request>) -> Self {
+    const fn works(outcome: Outcome) -> Self {
         Self {
             outcome,
-            request,
+            request: None,
             stand: None,
         }
     }
@@ -223,12 +223,7 @@ pub fn look(
     let waits = round.waits(args, known.as_ref(), effects)?;
     if !waits.is_empty() {
         lines.extend(waits);
-        let mut request = None;
-        if let Some(inputs) = &known {
-            request = round.asks_meanwhile()?;
-            lines.extend(request.iter().flat_map(|it| it.lines(args, inputs)));
-        }
-        return Ok(Looked::works(Outcome::ok(lines), request));
+        return Ok(Looked::works(Outcome::ok(lines)));
     }
     let (inputs, told, counts) = round.inputs(args, effects)?;
     lines.extend(round.panel_lines());

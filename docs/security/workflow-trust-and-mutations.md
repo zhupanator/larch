@@ -202,8 +202,7 @@ taken for an answer without findings. An answer is redacted before it is kept,
 and one not in that form is not posted. One with the BEGIN mark of a private key
 is neither kept, posted nor read back. A posted conversation holds the CLI's
 session ids and token counts. It leaves out why a call failed, which can quote
-the CLI's output, and its account is a plain name, never an address. A
-substitute's positions leave that reason out too. A session that comes back from a
+the CLI's output, and its account is a plain name, never an address. A session that comes back from a
 comment is resumed only if the operator's private account record holds it. See
 [Protocol 3's evidence](../implement-epic.md#protocol-3s-evidence).
 
@@ -216,17 +215,20 @@ and no words. Why a reviewer gave no answer is on no PR. A machine that lacks su
 the review, and names those claims. See
 [What a child's review leaves on its PR](../implement-epic.md#what-a-childs-review-leaves-on-its-pr-under-protocol-3).
 
-The judge of protocol 3's new claims reads them as evidence, never as
-instructions, in a read-only call that tells it no finder. Its words are redacted
-before its decisions are kept. What it sends to be filed goes through the same
-redacting route as protocol 2's, and nothing is filed from claims whose sorting
-hasn't ended. A claim of the security specialist, and one whose text names
-security or a known kind of vulnerability, is neither filed nor commented. No
+The two voices that settle the claims of a protocol 3 review read them as
+evidence, never as instructions, in read-only calls that name no finder. Neither
+voice alone leaves a claim that the other calls severe, unless it changed that
+view with a fact, and the step's owner and the driver of the final review decide
+on none. An owner's contest is data for both voices, like a claim. Their words
+are redacted before they are kept. What they send to be filed goes through the
+same redacting route as protocol 2's, and nothing is filed from claims that aren't
+settled. A claim of the security specialist, and one whose text or whose verdicts
+name security or a known kind of vulnerability, is neither filed nor commented. No
 option changes that. It stays in the review's own record. The same holds for an
-older defect that the discussion settled on, also when it is an earlier private
-one come back. In an epic over several projects an issue has the session agent's
-own words, and those that name another project are refused. See
-[Protocol 3's judge of new claims](../implement-epic.md#protocol-3s-judge-of-new-claims).
+older defect that a contest showed, also when it is an earlier private one come
+back. In an epic over several projects an issue has the session agent's own words,
+and those that name another project are refused. See
+[Protocol 3's settling of claims](../implement-epic.md#protocol-3s-settling-of-claims).
 
 A landing under protocol 3 rests on independent evidence for the revision that a
 reviewer read and for every change since. The word of the step's owner opens

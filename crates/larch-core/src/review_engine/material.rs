@@ -1,9 +1,8 @@
 //! What a checker of repairs gets (#9830), as the files beside its brief.
 
 use super::{
-    call::Duty,
     checked::{form, only_repairs},
-    claims::{Claim, Inventory, Outcome, Sorting},
+    claims::{Claim, Inventory, Sorting},
     conversation::{Began, Launch, Launched},
     panel::{HostRole, Panel},
     repairs::{Repairs, asked, inset},
@@ -108,7 +107,18 @@ pub fn files(
         ("revisions.md".to_owned(), since(material.changes)),
         ("raised.md".to_owned(), raised(material.before)),
     ];
-    for (number, change) in (1..).zip(material.changes) {
+    files.extend(patches(material.changes));
+    let review = material.review.iter();
+    files.extend(review.map(|(path, text)| (format!("review/{path}"), text.clone())));
+    files
+}
+
+/// What each of `changes` changed: by the PR itself, by its target, and where a merge
+/// resolved a conflict.
+#[must_use]
+pub fn patches(changes: &[PrChange]) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    for (number, change) in (1..).zip(changes) {
         files.push((format!("own-{number}.patch"), change.own.clone()));
         for (name, text) in [
             ("target", &change.target),
@@ -119,8 +129,6 @@ pub fn files(
             }
         }
     }
-    let review = material.review.iter();
-    files.extend(review.map(|(path, text)| (format!("review/{path}"), text.clone())));
     files
 }
 
@@ -149,18 +157,11 @@ pub(super) struct Read<'a> {
 pub(super) const AFRESH: &str = "Before you judge, read as a new reviewer does: the repository's rules in full (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` and the rule files they name, where they exist), then everything in `review/`.";
 
 /// The brief of a second call in the conversation that gave the refused answer
-/// to `duty`: `why` it was refused and the form, and nothing of the work again.
+/// to it: `why` it was refused and the form, and nothing of the work again.
 #[must_use]
-pub fn correction(duty: Duty, why: &str) -> String {
-    let form = if duty.has_markers() {
-        format!(
-            ", between the same two marker lines:\n\n```text\n{OPEN}\n<the whole answer>\n{CLOSE}\n```\n"
-        )
-    } else {
-        ", with nothing before or behind its lines.\n".to_owned()
-    };
+pub fn correction(why: &str) -> String {
     format!(
-        "# Your last answer\n\nIt could not be taken: {why}.\n\nThe brief, what you read and what you judged are in this conversation. Correct what is named here, judge what it shows to be left open, and nothing else again. The files that the brief named are beside this one again. Open one only where the correction needs it.\n\nThen give the whole answer once more in the form that the brief asked for{form}"
+        "# Your last answer\n\nIt could not be taken: {why}.\n\nThe brief, what you read and what you judged are in this conversation. Correct what is named here, judge what it shows to be left open, and nothing else again. The files that the brief named are beside this one again. Open one only where the correction needs it.\n\nThen give the whole answer once more in the form that the brief asked for, between the same two marker lines:\n\n```text\n{OPEN}\n<the whole answer>\n{CLOSE}\n```\n"
     )
 }
 
@@ -267,14 +268,13 @@ fn became(inventory: &Inventory, claim: &Claim) -> String {
         return "none yet".to_owned();
     };
     let group = groups.iter().find(|group| group.claims.contains(&claim.id));
-    match group.map(|group| &group.outcome) {
-        Some(Outcome::Decided { decision, fact }) => {
-            let (decision, reason) = decision.words();
-            format!("{decision} {reason}: {}", inset(fact))
-        }
-        Some(Outcome::Unfiltered) => "none, it went to the discussion undecided".to_owned(),
-        None => "none yet".to_owned(),
-    }
+    group.map_or_else(
+        || "none yet".to_owned(),
+        |group| {
+            let outcome = &group.outcome;
+            format!("{}: {}", outcome.side.word(), inset(&outcome.last()))
+        },
+    )
 }
 
 /// `revisions.md`.

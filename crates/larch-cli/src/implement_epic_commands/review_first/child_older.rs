@@ -21,14 +21,13 @@ use crate::{
     },
     review_engine_commands::{
         child_rounds::{Child, folder},
-        sorting::SORTED,
+        settling::SORTED,
     },
 };
 use larch_core::{
     implement_epic::relocation::rename_project,
     review_engine::{
         claims::Sorting,
-        discussion::Sources,
         subject::{Place, Unit},
     },
 };
@@ -53,17 +52,11 @@ pub fn sent(run: &Run, step: &str) -> Result<Vec<Sent>, String> {
         let rounds = child.rounds().iter();
         let judged = rounds.filter_map(|of| Some((of.claims.as_ref()?, of.settlement.as_ref())));
         let all = judged
-            // A step may be dropped before its judge has answered.
+            // A step may be dropped before its claims are settled.
             .filter(|(claims, _)| claims.sorting != Sorting::Pending)
             .map(|(claims, settled)| {
-                let positions = |named: &_| child.given(named);
-                let sources = Sources {
-                    inventory: claims,
-                    positions: &positions,
-                };
                 let talk = folder(dir, claims.place.round);
-                let mut filings =
-                    Due::of(claims, settled.map(|it| (it, &sources, &[][..])))?.filings;
+                let mut filings = Due::of(claims, settled.map(|it| (it, &[][..])))?.filings;
                 for one in &mut filings {
                     one.private |= private;
                 }
@@ -132,7 +125,7 @@ pub fn filed(run: &Run, step: &str, looked: &[Looked]) -> Result<Vec<String>, St
         if !waits.is_empty() {
             let read = [
                 format!("claims {}", sent.report.display()),
-                format!("discussion {}", sent.talk.display()),
+                format!("records {}", sent.talk.display()),
             ];
             open.extend(waits.into_iter().chain(read.clone()));
             own.extend(read);

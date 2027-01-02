@@ -14,13 +14,9 @@ use std::{collections::BTreeMap, fmt};
 #[serde(rename_all = "kebab-case")]
 pub enum Duty {
     Search,
-    /// Decide the round's new claims.
-    Sort,
-    /// Name the duplicates across the parts of a split inventory.
-    Join,
-    /// The first exchange: positions unseen by the others.
+    /// A separate verdict on the round's claims, unseen by the other voice.
     Position,
-    /// The second exchange, over what differs.
+    /// An exchange over what differs, or over what is contested.
     Discuss,
     /// Check repairs.
     Check,
@@ -34,19 +30,8 @@ impl Duty {
     pub const fn right(self) -> Right {
         match self {
             Self::Search => Right::Propose,
-            Self::Sort | Self::Join => Right::Sort,
             Self::Position | Self::Discuss => Right::Negotiate,
             Self::Check | Self::Confirm => Right::Check,
-        }
-    }
-
-    /// Whether its brief asks for the answer between markers, and not for lines
-    /// alone. Whoever speaks to the reviewer of markers asks this (#10722).
-    #[must_use]
-    pub const fn has_markers(self) -> bool {
-        match self {
-            Self::Sort | Self::Join => false,
-            Self::Search | Self::Position | Self::Discuss | Self::Check | Self::Confirm => true,
         }
     }
 }

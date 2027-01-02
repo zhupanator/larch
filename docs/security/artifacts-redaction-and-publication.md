@@ -968,7 +968,7 @@ review found in each project where the epic landed, on an issue or PR of that
 project. The owner of the posts is
 `crates/larch-cli/src/implement_epic_commands/grand_findings.rs`; how the
 records are made is in [Protocol 3's
-discussion](../implement-epic.md#protocol-3s-discussion).
+settling of claims](../implement-epic.md#protocol-3s-settling-of-claims).
 
 A project's record holds nothing of another project of the epic. Where there
 are several, no settled text is copied: the driver words each finding anew for
@@ -980,7 +980,7 @@ nothing by themselves.
 
 A finding that is about security, or may be, is posted without any text of it,
 in a private project too. The wide test errs on that side: one word of the
-finding, of its claims, of what a negotiator said or of the words for any project
+finding, of its claims, of what a voice said or of the words for any project
 is enough, or that the security specialist raised it, or that a checker gave it the
 ground `private` or `security` in its line `beside:` (#10655). The decision is one for the
 defect: it holds in every project, and each time the defect comes back.

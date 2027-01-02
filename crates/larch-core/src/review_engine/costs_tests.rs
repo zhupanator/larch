@@ -363,7 +363,7 @@ mod review_engine_costs_tests {
     /// whole epic trips the limit by itself.
     #[test]
     fn a_review_of_the_epic_trips_the_limit_alone() {
-        let first = call("epic-judge", "whole", Duty::Sort, 1, 1);
+        let first = call("epic-generic", "whole", Duty::Position, 1, 1);
         let mut all = Conversation::new(&first);
         let refused = || End::Refused {
             why: "no answer in form".to_owned(),
@@ -388,7 +388,7 @@ mod review_engine_costs_tests {
             Some(whole(7)),
         );
         let other = CallId {
-            reviewer: Party::new("epic-judge-substitute").expect("party"),
+            reviewer: Party::new("epic-generic-substitute").expect("party"),
             stands_for: Some(first.reviewer.clone()),
             ..first
         };
@@ -416,8 +416,8 @@ mod review_engine_costs_tests {
         assert_eq!(
             shown,
             [
-                ["epic-judge", "-", "sort", "2", "1", "1"],
-                ["epic-judge-substitute", "-", "sort", "1", "0", "0"],
+                ["epic-generic", "-", "position", "2", "1", "1"],
+                ["epic-generic-substitute", "-", "position", "1", "0", "0"],
             ]
         );
     }
@@ -440,7 +440,7 @@ mod review_engine_costs_tests {
             (timed_out(), "0"),
             (lost, "0"),
         ] {
-            let judge = |attempt| call("child-judge", "whole", Duty::Sort, 1, attempt);
+            let judge = |attempt| call("child-generic", "whole", Duty::Position, 1, attempt);
             let mut all = Conversation::new(&judge(1));
             for (attempt, end) in [(1, first), (2, End::Answered)] {
                 let spent = Some(whole(u64::from(attempt)));
@@ -460,7 +460,7 @@ mod review_engine_costs_tests {
     /// for the form, or none while nothing ran.
     #[test]
     fn a_stopped_launch_repeats_nothing() {
-        let judge = |attempt| call("child-judge", "whole", Duty::Sort, 1, attempt);
+        let judge = |attempt| call("child-generic", "whole", Duty::Position, 1, attempt);
         let mut all = Conversation::new(&judge(1));
         let refused = End::Refused {
             why: "no".to_owned(),

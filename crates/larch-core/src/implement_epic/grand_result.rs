@@ -11,10 +11,8 @@ use crate::review_engine::{
     ledger::Status,
     localizing::{defects, of_an_epic},
     record::{Record, RecordRef, write},
-    settled::{Settled, Settlement},
-    subject::{
-        Assignment, ClaimRef, Digest, FindingRef, Obligation, Party, Place, Severity, distinct,
-    },
+    settled::Settlement,
+    subject::{Assignment, Digest, FindingRef, Obligation, Party, Place, Severity, distinct},
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -247,13 +245,11 @@ pub fn with_unseen(
 /// The claims of what nobody has seen after the last of `rounds`, each with what it is
 /// about.
 ///
-/// The rounds are all of a review so far. One that a discussion refuted was seen,
-/// and one that it has repaired is a defect.
+/// The rounds are all of a review so far, settled. One that a voice saw to hold was
+/// seen, and one that is repaired is a defect.
 #[must_use]
-pub fn still_unseen<'a>(
-    rounds: &[(&'a Inventory, &Settlement)],
-) -> Vec<(&'a Obligation, &'a Claim)> {
-    let Some((last, _)) = rounds.last() else {
+pub fn still_unseen<'a>(rounds: &[&'a Inventory]) -> Vec<(&'a Obligation, &'a Claim)> {
+    let Some(last) = rounds.last() else {
         return Vec::new();
     };
     let own = last.claims.iter().map(|it| (&last.place, &it.id));
@@ -263,16 +259,13 @@ pub fn still_unseen<'a>(
         .map(|it| (&it.claim.place, &it.claim.claim));
     let mut all = Vec::new();
     for (place, id) in own.chain(known) {
-        let of = rounds.iter().find(|(it, _)| it.place == *place);
-        let Some((claim, settled)) = of.and_then(|(it, settled)| Some((it.claim(id)?, settled)))
-        else {
+        let of = rounds.iter().find(|it| it.place == *place);
+        let Some((claim, of)) = of.and_then(|it| Some((it.claim(id)?, it))) else {
             continue;
         };
-        let is_it = |it: &ClaimRef| it.claim == *id && it.place == *place;
-        let item = settled.items.iter().find(|it| it.claims.iter().any(is_it));
-        let is_open = item.is_some_and(|it| {
-            matches!(it.outcome, Settled::NotNeeded { .. } | Settled::File { .. })
-        });
+        let left = of.routed().map_or_else(|_| Vec::new(), |it| it.left);
+        let own = left.iter().find(|it| it.claims.contains(id));
+        let is_open = own.is_some_and(|it| it.outcome.is_unseen());
         if let Some(what) = claim.unseen.as_ref().filter(|_| is_open)
             && !all.iter().any(|(it, _)| *it == what)
         {
@@ -303,7 +296,7 @@ impl GrandResult {
         let mut confirmed = Count::default();
         // An earlier defect that was found twice is one.
         let mut seen = Vec::new();
-        for defect in defects(settlement)? {
+        for defect in defects(settlement) {
             let name = defect.item.known.as_ref().unwrap_or(&defect.item.id);
             let told = |it: &Findings| it.findings.iter().any(|it| it.defect == defect.item.id);
             if !findings.iter().any(told) {
@@ -333,7 +326,7 @@ impl GrandResult {
             unseen,
             gaps: map.ledger.summary().gaps,
             confirmed,
-            new: new_defects(settlement)?.into(),
+            new: new_defects(settlement).into(),
             findings: (findings.iter())
                 .flat_map(|it| it.findings.iter().map(|one| it.reference(one.number)))
                 .collect(),

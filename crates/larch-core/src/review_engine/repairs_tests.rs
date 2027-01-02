@@ -1,16 +1,15 @@
 #[cfg(test)]
 mod review_engine_repairs_tests {
     use super::super::{
-        claims::{Inventory, Sorting},
-        discussion::Sources,
         left::Cause,
-        position::{Condition, Position, Positions, Required, View, Wording},
-        record::{Fault, RecordRef, read, write},
-        repairs::{Answer, Because, Due, Repairs, Shown, answered, asked, form, refusal},
-        settled::{Item, Settled},
+        record::{read, write},
+        repairs::{
+            Answer, Because, Due, Repairs, Shown, answered, asked, contested, form, refusal,
+        },
+        settled::{Condition, Item, Settled},
         subject::{
-            ClaimId, ClaimRef, Commit, Digest, Evidence, EvidenceKind, ItemId, Party, Place,
-            Revision, Severity, Unit,
+            ClaimId, ClaimRef, Commit, Evidence, EvidenceKind, ItemId, Place, Revision, Severity,
+            Unit,
         },
     };
 
@@ -258,114 +257,72 @@ elsewhere: every caller of `read`: none other took a short read
         assert_eq!(refusal(&["one".to_owned()]), "one\n");
     }
 
-    fn no_claims() -> Inventory {
-        Inventory {
-            place: place(),
-            revisions: revisions(),
-            answered: Vec::new(),
-            coverage: Vec::new(),
-            claims: Vec::new(),
-            known: Vec::new(),
-            sorting: Sorting::Pending,
-        }
-    }
-
+    /// A request has the condition of its item and what it was settled on.
     #[test]
-    fn an_unchanged_condition_is_read_from_the_position_that_words_it() {
-        let id = ItemId::new("7b-1").expect("item id");
-        let claim = ClaimRef {
-            place: place(),
-            claim: ClaimId::new("B001").expect("claim id"),
-        };
-        let positions = Positions {
-            place: place(),
-            exchange: 1,
-            by: Party::new("owner").expect("party"),
-            calls: Vec::new(),
-            stands_for: None,
-            claims: RecordRef {
-                record: "review-claims".to_owned(),
+    fn a_settled_item_says_what_its_repair_must_achieve() {
+        let mut settled = Item {
+            id: ItemId::new("7b-1").expect("item id"),
+            claims: vec![ClaimRef {
                 place: place(),
-                digest: Digest::of(""),
-            },
-            shown: Vec::new(),
-            items: vec![Position {
-                item: id.clone(),
-                claims: vec![claim.clone()],
-                regrouped: None,
-                view: View::Repair {
-                    severity: Severity::Blocking,
-                    condition: Wording::Text(Box::new(Condition {
-                        failure: "a cut file reads as empty".to_owned(),
-                        required: Required::Text("refuse it by name".to_owned()),
-                        cases: Vec::new(),
-                        proof: "cut it".to_owned(),
-                        contract: None,
-                    })),
-                },
-                repairs: Vec::new(),
-                evidence: vec![Evidence {
-                    kind: EvidenceKind::Code,
-                    reference: "src/a.rs:3".to_owned(),
-                    shows: "it drops the tail".to_owned(),
-                }],
-                refutations: Vec::new(),
-                against: Vec::new(),
-                changed: None,
-                same: Vec::new(),
-                known: None,
+                claim: ClaimId::new("B001").expect("claim id"),
             }],
-        };
-        let text = write(&positions).expect("written");
-        let settled = |of: &str| Item {
-            id: id.clone(),
-            claims: vec![claim.clone()],
             finders: Vec::new(),
             outcome: Settled::Repair {
                 severity: Severity::Blocking,
-                condition: Wording::Position {
-                    record: RecordRef::of(&positions, &text),
-                    item: ItemId::new(of).expect("item id"),
+                condition: Condition {
+                    failure: "a cut file reads as empty".to_owned(),
+                    required: "refuse it by name".to_owned(),
+                    cases: Vec::new(),
+                    proof: "cut it".to_owned(),
+                    ways: Vec::new(),
                 },
-                choice: None,
             },
             evidence: vec![Evidence {
                 kind: EvidenceKind::Run,
                 reference: "crash_run".to_owned(),
                 shows: "the tail is gone\n## for good".to_owned(),
             }],
-            unfiltered: false,
-            beside: Vec::new(),
-            disagreement: None,
+            said: Vec::new(),
+            apart: None,
             known: None,
         };
-        let inventory = no_claims();
-        let known = |_: &RecordRef| Ok(positions.clone());
-        let known = Sources {
-            inventory: &inventory,
-            positions: &known,
-        };
-        let due = Due::of(&settled("7b-1"), &known);
-        let due = due.expect("resolved").expect("a repair");
+        let due = Due::of(&settled).expect("a repair");
         assert_eq!(due.required, "refuse it by name");
         let evidence = "settled on: run crash_run: the tail is gone\n  ## for good\n";
         assert!(asked(&[due]).contains(evidence));
-        let wrong = Due::of(&settled("7b-2"), &known).expect_err("no such item");
-        assert!(wrong.contains("7b-1's condition"), "{wrong}");
-        let gone = |_: &RecordRef| {
-            Err(Fault::Unreadable {
-                name: "positions".to_owned(),
-                why: "cut".to_owned(),
-            })
-        };
-        let gone = Sources {
-            inventory: &inventory,
-            positions: &gone,
-        };
-        assert!(Due::of(&settled("7b-1"), &gone).is_err());
-        let mut refuted = settled("7b-1");
-        refuted.outcome = Settled::Refuted;
-        assert_eq!(Due::of(&refuted, &known), Ok(None));
+        settled.outcome = Settled::Left;
+        assert_eq!(Due::of(&settled), None);
+    }
+
+    /// The owner contests items alone, each with a fact, and repairs nothing with it.
+    #[test]
+    fn a_contest_names_items_and_facts_alone() {
+        let due = [item(&["cut"]), job("CI/test")];
+        let name = due[0].cause.to_string();
+        let one = format!("## {name}. contested: src/a.rs:9 refuses it\nbefore the write\n");
+        let all = contested(&due, &one).expect("a contest").expect("taken");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].fact, "src/a.rs:9 refuses it\nbefore the write");
+        for (text, why) in [
+            (format!("## {name}. contested:\n"), "without a fact"),
+            (format!("{one}{one}"), "contested twice"),
+            (
+                format!("{one}## job CI/test. contested: src/a.rs:9"),
+                "only a settled item",
+            ),
+            (
+                format!("{one}## job CI/test. left: target: it is red there"),
+                "contest first",
+            ),
+        ] {
+            let faults = contested(&due, &text).expect("a contest").expect_err(&text);
+            assert!(faults.concat().contains(why), "{faults:?}");
+        }
+        assert_eq!(
+            contested(&due, &form(&due)),
+            None,
+            "an answer is no contest"
+        );
     }
 
     /// The owner's brief shows a form that is taken as it stands.

@@ -6,12 +6,11 @@
 //! of them alone. In an epic of one project nobody is asked.
 
 use super::{
-    asking::{Fields, Request, cited, condition_lines, one_line, sections, severity, shown},
-    discussion::Sources,
-    position::Condition,
+    asking::{Fields, Request, cited, condition_lines, labelled, one_line, severity, shown},
+    claims::Inventory,
     posted::public,
     record::{Record, RecordRef, write},
-    settled::{Choice, Chosen, Item, Settled, Settlement},
+    settled::{Condition, Item, Settled, Settlement},
     subject::{
         Evidence, EvidenceKind, ItemId, Party, Place, Severity, Unit, check_evidence, distinct,
         filled,
@@ -91,30 +90,25 @@ pub(crate) fn projects_in(text: &str) -> BTreeSet<String> {
 pub struct Defect<'a> {
     pub item: &'a Item,
     pub severity: Severity,
-    pub choice: &'a Choice,
+    pub condition: &'a Condition,
 }
 
 /// The defects that `settlement` confirms, in its order.
-///
-/// # Errors
-/// Names one that has no chosen repair, as in a child's review.
-pub fn defects(settlement: &Settlement) -> Result<Vec<Defect<'_>>, String> {
-    let mut all = Vec::new();
-    for item in &settlement.items {
-        if let Settled::Repair {
-            severity, choice, ..
-        } = &item.outcome
-        {
-            let choice = (choice.as_ref())
-                .ok_or_else(|| format!("nobody chose how {} is repaired", item.id))?;
-            all.push(Defect {
+pub fn defects(settlement: &Settlement) -> impl Iterator<Item = Defect<'_>> {
+    settlement
+        .items
+        .iter()
+        .filter_map(|item| match &item.outcome {
+            Settled::Repair {
+                severity,
+                condition,
+            } => Some(Defect {
                 item,
                 severity: *severity,
-                choice,
-            });
-        }
-    }
-    Ok(all)
+                condition,
+            }),
+            Settled::Left | Settled::File => None,
+        })
 }
 
 /// The driver's words on each defect for each project that has to change.
@@ -141,7 +135,7 @@ pub struct Local {
     pub cases: Vec<String>,
     pub proof: String,
     pub evidence: Vec<Evidence>,
-    /// This project's part of the chosen repair, or why none is possible.
+    /// This project's part of the repair.
     pub repair: String,
 }
 
@@ -298,9 +292,7 @@ impl Locals {
         if self.settlement != RecordRef::of(settlement, &write(settlement)?) {
             return Err("the findings were worded for another settlement".to_owned());
         }
-        let defects: BTreeSet<&ItemId> = (defects(settlement)?.iter())
-            .map(|it| &it.item.id)
-            .collect();
+        let defects: BTreeSet<&ItemId> = (defects(settlement)).map(|it| &it.item.id).collect();
         let worded: BTreeSet<&ItemId> = self.items.iter().map(|it| &it.item).collect();
         if let Some(missing) = defects.difference(&worded).next() {
             return Err(format!("{missing} is worded for no project"));
@@ -322,13 +314,13 @@ impl Locals {
 /// nothing is to be repaired.
 ///
 /// # Errors
-/// A condition whose text isn't there.
+/// The driver's brief lacks the section.
 pub fn request(
     settlement: &Settlement,
-    sources: &Sources<'_>,
+    inventory: &Inventory,
     projects: &[String],
 ) -> Result<Option<Request>, String> {
-    let defects = defects(settlement)?;
+    let defects: Vec<Defect<'_>> = defects(settlement).collect();
     if projects.len() < 2 || defects.is_empty() {
         return Ok(None);
     }
@@ -344,19 +336,16 @@ pub fn request(
     body.push_str("\n# The defects\n\n");
     for defect in &defects {
         let item = defect.item;
-        let title = title(item, sources).unwrap_or_default();
+        let title = title(item, inventory).unwrap_or_default();
         let _ = writeln!(body, "## {}. {title}\n", item.id);
         let _ = writeln!(body, "It is {}.\n", severity(defect.severity));
         let mut text = String::new();
-        condition_lines(&mut text, &condition(item, sources)?);
+        condition_lines(&mut text, defect.condition);
         for one in &item.evidence {
             let _ = writeln!(text, "evidence: {}", shown(one));
         }
-        if let Chosen::Infeasible { why, .. } = &defect.choice.chosen {
-            let _ = writeln!(text, "no repair is possible: {why}");
-        } else {
-            let repair = defect.choice.repair().unwrap_or_default();
-            let _ = writeln!(text, "repair: {repair}");
+        for way in &defect.condition.ways {
+            let _ = writeln!(text, "a finder's way to repair it: {way}");
         }
         let _ = writeln!(body, "{}", cited(&text));
     }
@@ -364,18 +353,11 @@ pub fn request(
     Ok(Some(Request::new(lead, items, &body)))
 }
 
-fn condition(item: &Item, sources: &Sources<'_>) -> Result<Condition, String> {
-    let Settled::Repair { condition, .. } = &item.outcome else {
-        return Err(format!("{} is no defect to repair", item.id));
-    };
-    sources.condition(condition)
-}
-
 /// The title of the first claim of `item`.
 #[must_use]
-pub fn title(item: &Item, sources: &Sources<'_>) -> Option<String> {
+pub fn title(item: &Item, inventory: &Inventory) -> Option<String> {
     let first = item.claims.first()?;
-    let claim = sources.inventory.claim(&first.claim)?;
+    let claim = inventory.claim(&first.claim)?;
     Some(one_line(&claim.title))
 }
 
@@ -391,7 +373,7 @@ pub fn take(
     answer: &str,
 ) -> Result<Locals, Fault> {
     no_key_mark(answer)?;
-    let (sections, mut faults) = sections(request, answer)?;
+    let (sections, mut faults) = labelled(request, answer, &|it| LABELS.contains(&it))?;
     let mut items = Vec::new();
     for (heading, fields) in &sections {
         let named = heading.split_once(" in ");

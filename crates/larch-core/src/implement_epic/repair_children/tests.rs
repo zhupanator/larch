@@ -11,7 +11,7 @@ mod repair_children_tests {
             fell_short::FellShort,
             forge::Issue,
             going_on::{Condition, Verified},
-            grand_review::{Finding, Findings, New, Reference, Repair, Told, operation},
+            grand_review::{Finding, Findings, New, Reference, Told, operation},
             resolution::Resolution,
             table::{StateTable, Step, StepKind, StepState},
         },
@@ -57,9 +57,7 @@ mod repair_children_tests {
                     proof: "count them".to_owned(),
                     evidence: Vec::new(),
                 },
-                repair: Repair::Agreed {
-                    text: "read on".to_owned(),
-                },
+                repair: "read on".to_owned(),
                 fell_short: Vec::new(),
             })),
             defect,
@@ -403,17 +401,11 @@ mod repair_children_tests {
             it.first = Some(finding(&place(1, 1), 1).defect);
             it
         };
-        let mut open = finding(&two, 2);
-        if let Some(told) = &mut open.told {
-            told.repair = Repair::Open {
-                why: "nothing helps".to_owned(),
-            };
-        }
         let mut untold = finding(&two, 3);
         (untold.private, untold.told) = (true, None);
         let all = [
             findings(&one, vec![finding(&one, 1)]),
-            findings(&two, vec![back(&two), open, untold, finding(&two, 4)]),
+            findings(&two, vec![back(&two), untold, finding(&two, 4)]),
             findings(&other, vec![back(&other)]),
         ];
         let none = std::collections::BTreeSet::new();
@@ -429,9 +421,8 @@ mod repair_children_tests {
             second,
             [
                 Left::Again(name("C1-R2-F1"), &all[1].findings[0], "b3".to_owned()),
-                Left::Open(name("C1-R2-F2")),
                 Left::Untold(name("C1-R2-F3")),
-                Left::Group(name("C1-R2-F4"), &all[1].findings[3]),
+                Left::Group(name("C1-R2-F4"), &all[1].findings[2]),
             ]
         );
         let check = |step: &str, done| Verified {

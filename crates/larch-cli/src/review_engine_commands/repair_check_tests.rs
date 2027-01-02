@@ -32,11 +32,15 @@ mod review_engine_repair_check_tests {
         },
         reviewer_panel::PanelUsage,
     };
-    use larch_test_support::{FakeRunForge, RecordedGit, RunFolder, git, recorded_merge};
+    use larch_test_support::{
+        AnsweringRunner, FakeRunForge, ProcessOutputBuilder, RecordedGit, RunFolder, git,
+        recorded_merge,
+    };
     use std::{
         cell::RefCell,
         fs,
         path::{Path, PathBuf},
+        sync::{Arc, Mutex},
     };
 
     const THREAD: &str = "s1";
@@ -860,8 +864,8 @@ mod review_engine_repair_check_tests {
         };
         let runner = RecordedGit::new("repair_check");
         let clone = ReviewClone::new(dir, &runner);
-        let change = LarchRuntime::current_thread()
-            .expect("runtime")
+        let runtime = LarchRuntime::current_thread().expect("runtime");
+        let change = runtime
             .block_on(since(
                 &clone,
                 (&at(&base, &reviewed), &at(&target, &merged)),
@@ -880,6 +884,7 @@ mod review_engine_repair_check_tests {
         assert!(change.own.contains("+both") && change.own.contains("+repair"));
         assert!(!change.own.contains("later.txt"), "{}", change.own);
         assert!(change.target.contains("+later") && !change.target.contains("a.txt"));
+        assert!(!change.target.contains("repair.txt"), "{}", change.target);
         assert!(change.resolutions.contains("conflict in a.txt"));
         let pushes: Vec<_> = (change.pushes.iter())
             .map(|push| {
@@ -897,6 +902,45 @@ mod review_engine_repair_check_tests {
                     vec![(Origin::Target, &target), (Origin::Own, &merged)]
                 ),
             ]
+        );
+
+        // All of it is the PR's own: no path is named, however many there are.
+        let change = runtime.block_on(since(
+            &clone,
+            (&at(&base, &reviewed), &at(&base, &repaired)),
+            std::slice::from_ref(&repaired),
+        ));
+        let change = change.expect("the change");
+        assert_eq!(change.files, [(Origin::Own, "repair.txt".to_owned())]);
+        assert!(change.own.contains("+repair"));
+        assert_eq!(change.target, "");
+    }
+
+    /// More paths than one program may be given are asked for in parts, and none is lost.
+    #[test]
+    fn a_diff_of_many_paths_is_read_in_parts() {
+        let folder = RunFolder::new();
+        let paths: Vec<String> = (0..3_000)
+            .map(|it| format!(":(top,literal){}/{it}.txt", "long".repeat(25)))
+            .collect();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let asked_for = Arc::clone(&calls);
+        let runner = AnsweringRunner::new(move |asked| {
+            let line = asked.line();
+            let at = line.iter().position(|it| *it == "--").expect("paths");
+            let own = line[at + 1..].join("\n") + "\n";
+            asked_for.lock().expect("calls").push(own.len());
+            Some(ProcessOutputBuilder::success().stdout(own).build())
+        });
+        let clone = ReviewClone::new(folder.path(), &runner);
+        let runtime = LarchRuntime::current_thread().expect("runtime");
+        let diff = runtime.block_on(clone.diff(&"a".repeat(40), &"b".repeat(40), &paths, false));
+        let diff = String::from_utf8(diff.expect("the diff")).expect("text");
+        assert!(diff.lines().eq(paths.iter().map(String::as_str)));
+        let calls = calls.lock().expect("calls");
+        assert!(
+            calls.len() > 1 && calls.iter().all(|it| *it <= 128 * 1024),
+            "{calls:?}"
         );
     }
 

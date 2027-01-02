@@ -25,13 +25,12 @@ use super::{
 };
 use crate::review_engine_commands::{
     discovering::add_architecture,
-    discussing::{EVIDENCE, keep_evidence},
-    driving::{Work, drive, save, written},
-    grand::{Calls, GENERIC, Held, PEER, Question as ToDriver, Stand, material, take_judgment},
+    driving::{Work, drive, keep as keep_file, save, text, written},
+    grand::{Calls, GENERIC, Held, PEER, Stand, make, material, take_judgment},
     keeping::{Keeper, REVIEWS},
     local_findings::past,
     records::{LEDGER, OWING, RESOLUTION, Records},
-    sorting::{Begin, at_once},
+    settling::{Begin, at_once},
     verifying::{Check, Merged, Several},
 };
 use crate::run_and_debug_commands::review::held_in_turn;
@@ -64,9 +63,11 @@ use larch_core::{
         asking::files,
         call::{CallId, Duty},
         conversation::{ATTEMPTS, Launched},
+        examined::DESCRIPTIONS,
         localizing::as_name,
         panel::Panel,
         remedies::{Choice, Inventory, Landed, Open, Question, Weighed, chosen, plans},
+        searching::staged,
         subject::{Digest, Party, Place, Revision, Unit},
     },
 };
@@ -81,6 +82,9 @@ use std::{
 
 /// The name of the work among those of the driver.
 pub(super) const WORK: &str = RESOLUTION;
+/// The folder beside the driver's requests with the texts of the review's material that
+/// it has nowhere else: see [`keep_evidence`].
+const EVIDENCE: &str = "evidence";
 /// The folder of the code that a check reads, in its own.
 /// What says of a private text where it is.
 const KEPT: &str = "the file ";
@@ -1105,25 +1109,8 @@ impl Job<'_> {
             kept: owing.is_kept(),
         };
         let name = |one: &str| format!("x{number}-{one}");
-        let tell = |all: &[ToDriver]| {
-            let driver = epic_driver::dir(self.run, self.cycle);
-            let mut open = Vec::new();
-            for one in all {
-                let first = format!("{}-1", name(&one.name));
-                if !driver.join(answer_file(WORK, &first)).exists() {
-                    let text = with_evidence(
-                        &super::read_file(&one.file)?,
-                        &frozen.trees,
-                        &beside(&one.file),
-                    );
-                    let asked = self.driver(&name(&one.name), &text, |_| Ok(()))?;
-                    open.extend(asked.err());
-                }
-            }
-            self.tell(&format!("x{number}"), open)
-        };
         loop {
-            let (outcome, findings) = match merged.worded(&of, calls, &tell)? {
+            let (outcome, findings) = match merged.worded(&of, calls)? {
                 Ok(outcome) => outcome,
                 Err(Stand::Asked(all)) => {
                     let mut open = Vec::new();
@@ -1599,9 +1586,27 @@ fn with_evidence(request: &str, trees: &Path, evidence: &Path) -> String {
     text
 }
 
-/// The evidence beside the request `file` of a discussion.
+/// The evidence beside the request `file`.
 fn beside(file: &Path) -> PathBuf {
     file.with_file_name(EVIDENCE)
+}
+
+/// Keep below `dir` what the driver reads of `material` beside its requests: the
+/// architecture files and what each PR says of itself.
+fn keep_evidence(dir: &Path, material: &[(String, String)]) -> Result<(), String> {
+    let is_for_driver =
+        |name: &str| name.starts_with(&staged("")) || name.starts_with(DESCRIPTIONS);
+    for (name, own) in material.iter().filter(|(name, _)| is_for_driver(name)) {
+        let path = dir.join(EVIDENCE).join(name);
+        if text(&path)?.as_ref() == Some(own) {
+            continue;
+        }
+        let (folder, name) = (path.parent().unwrap_or(dir), path.file_name());
+        make(folder)?;
+        let name = name.unwrap_or_default().to_string_lossy();
+        keep_file(folder, &name, own.as_bytes())?;
+    }
+    Ok(())
 }
 
 fn outstanding(what: &str, why: &Failure) -> String {

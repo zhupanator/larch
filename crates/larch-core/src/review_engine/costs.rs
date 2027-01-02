@@ -202,8 +202,7 @@ pub fn right(row: &CostRow) -> Option<Right> {
     named.or_else(|| {
         Some(match CallKey::parse(&row.key)?.role {
             panel_pins::Role::Review => Right::Propose,
-            panel_pins::Role::Sort => Right::Sort,
-            panel_pins::Role::Discuss => Right::Negotiate,
+            panel_pins::Role::Sort | panel_pins::Role::Discuss => Right::Negotiate,
             panel_pins::Role::Check => Right::Check,
         })
     })

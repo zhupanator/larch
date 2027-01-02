@@ -171,7 +171,7 @@ mod cost_table_tests {
             row(&key, item, role, cost, &columns)
         };
         let (astra, sonnet, opus) = ("gpt-6.3-astra", "claude-sonnet-5-6", "claude-opus-5-6");
-        let judge = "sort-1-child-judge.sort-1-1 sort-child-judge";
+        let judge = "position-1-child-peer.verdict-1-1 position-child-peer";
         vec![
             row("K.1", "s1", "own", 30_000, &[("model", opus)]),
             row("K.1", "s1", "fix", 5_000, &[("model", opus)]),
@@ -249,9 +249,9 @@ mod cost_table_tests {
             cells.filter(|cell| !cell.is_empty()).collect()
         };
         let header = cells("Step  ");
-        assert_eq!(header[5..13], BY_DUTY);
+        assert_eq!(header[5..12], BY_DUTY);
         assert_eq!(
-            header[22..],
+            header[21..],
             [
                 "a-new-model k in/cached/out",
                 "claude-opus-5-6 k in/cached/out",
@@ -261,38 +261,32 @@ mod cost_table_tests {
         );
         let own = cells("s1  ");
         assert_eq!(
-            own[5..13],
-            [
-                "4.33", "3.00", "0.50", "0.40", "0.34", "0.00", "0.07", "0.02"
-            ]
+            own[5..12],
+            ["4.33", "3.00", "0.50", "0.40", "0.34", "0.07", "0.02"]
         );
-        assert_eq!(own[22..], ["-", "29/77/4", "68/50/12", "69/741/3"]);
+        assert_eq!(own[21..], ["-", "29/77/4", "68/50/12", "69/741/3"]);
         let epics = cells("@cycle-1  ");
         assert_eq!(
-            epics[5..13],
-            [
-                "0.11", "0.00", "0.00", "0.00", "0.00", "0.11", "0.00", "0.00"
-            ]
+            epics[5..12],
+            ["0.11", "0.00", "0.00", "0.00", "0.11", "0.00", "0.00"]
         );
-        assert_eq!(epics[22..], ["5/6/7", "-", "-", "-"]);
+        assert_eq!(epics[21..], ["5/6/7", "-", "-", "-"]);
         // Work that the operator ordered outside steps, by its own kind of key.
         let work = cells("@q6  ");
         assert_eq!(
-            work[5..13],
-            [
-                "0.80", "0.00", "0.00", "0.80", "0.00", "0.00", "0.00", "0.00"
-            ]
+            work[5..12],
+            ["0.80", "0.00", "0.00", "0.80", "0.00", "0.00", "0.00"]
         );
-        assert_eq!(work[22..], ["-", "-", "-", "9/8/7"]);
-        // The judge's row of the other table is the sum of its two launches.
+        assert_eq!(work[21..], ["-", "-", "-", "9/8/7"]);
+        // The peer's row of the other table is the sum of its two launches.
         assert_eq!(
-            cells("child-judge  ")[3..9],
+            cells("child-peer  ")[3..9],
             ["2", "1", "0", "0", "29/77/4", "0.34"]
         );
         assert!(lines.contains(&SHARED_HAS.to_owned()));
         assert_eq!(
             lines.last().map(String::as_str),
-            Some("Tried again: s1 sort-1-child-judge.sort-1-1.")
+            Some("Tried again: s1 position-1-child-peer.verdict-1-1.")
         );
         assert_eq!(cells("mean  ")[2], "4.33");
 

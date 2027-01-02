@@ -453,14 +453,8 @@ fn role_of(stage: &str) -> &str {
 
 /// `body` as the staged role gives it back: the judge's as it is, any other's
 /// between the markers, under the staged heads if it names none.
-pub fn marked(stage: &str, mut body: String) -> String {
-    // Protocol 3's negotiator repeats the first line of its request.
-    if let Some(items) = body.strip_prefix("## R") {
-        let asks = fs::read_to_string(Path::new(stage).join("request.md")).unwrap_or_default();
-        body = format!("{}\n## R{items}", asks.lines().next().unwrap_or_default());
-    }
-    // Protocol 3's stages don't name their role, and its judge's lines do.
-    if role_of(stage) == "sort" || body.starts_with("B0") {
+pub fn marked(stage: &str, body: String) -> String {
+    if role_of(stage) == "sort" {
         return body;
     }
     let heads = fs::read_to_string(Path::new(stage).join("heads"))

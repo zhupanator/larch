@@ -357,7 +357,7 @@ impl Ungrouped<'_> {
             for one in &told.due.evidence {
                 let _ = writeln!(text, "evidence: {}", shown(one));
             }
-            let _ = writeln!(text, "repair: {}", told.repair.text());
+            let _ = writeln!(text, "repair: {}", told.repair);
             let _ = writeln!(body, "{}", cited(&text));
         }
         body.push_str("# Earlier repairs that aren't merged\n\n");

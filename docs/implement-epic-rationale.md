@@ -62,7 +62,7 @@ A required approval is lifted only on the operator's own recorded answer or stan
 
 A frontier reviewer goes on proposing improvements for as many rounds as it gets. In 29 recent steps about half needed a third round, and nothing was gained by letting a child wait for more. The first round finds the defects and the second shows whether the repairs hold. A third is worth its price only where something serious was repaired after the second, so only such a repair opens it.
 
-The last repairs of a review are read by nobody, whatever its number of rounds. More rounds only move that point. So the review ends, and says in a record on the PR which repairs nobody checked and where the negotiators stayed apart. The final review of the epic reads those first. That record is what makes moving on safe, so a missing one must never look like an empty one: `none` is written, and the epic's state names the file with its digest.
+The last repairs of a review are read by nobody, whatever its number of rounds. More rounds only move that point. So the review ends, and says in a record on the PR which repairs nobody checked and what was repaired against one voice's last word. The final review of the epic reads those first. That record is what makes moving on safe, so a missing one must never look like an empty one: `none` is written, and the epic's state names the file with its digest.
 
 ## Why a protocol is pinned to the epic
 

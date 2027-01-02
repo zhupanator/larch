@@ -27,8 +27,8 @@ use larch_core::{
     },
     review_engine::{
         claims::Inventory,
-        discussion::{Earlier, Sources},
         settled::Settlement,
+        settling::Earlier,
         subject::{Digest, Unit},
     },
 };
@@ -175,27 +175,20 @@ impl<'a> Due<'a> {
         self.filings.iter().any(|one| looked.is_of(one))
     }
 
-    /// What the judge of `inventory` sent, and once it is `settled` also what the
-    /// settlement released or found. `known` are the earlier defects that its
-    /// discussion was shown.
+    /// What `inventory` sends, and once it is `settled` also what a contest found to be
+    /// older, with the earlier defects that its voices were shown.
     ///
     /// # Errors
-    /// Claims not sorted to the end, a settlement of others, and an item that is
+    /// Claims not settled, a settlement of others, and an item that is
     /// an earlier defect which isn't among the known.
     pub fn of(
         inventory: &'a Inventory,
-        settled: Option<(&Settlement, &Sources<'_>, &[Earlier])>,
+        settled: Option<(&Settlement, &[Earlier])>,
     ) -> Result<Self, String> {
-        let own = match settled {
-            Some((settlement, sources, known)) if sources.inventory == inventory => {
-                settled_to_file(settlement, sources, known)?
-            }
-            Some(_) => return Err("the settlement is of other claims".to_owned()),
-            None => Vec::new(),
-        };
-        let released = settled.map(|(settlement, ..)| settlement.released());
-        let mut filings = to_file(inventory, released.as_deref())?;
-        filings.extend(own);
+        let mut filings = to_file(inventory)?;
+        if let Some((settlement, known)) = settled {
+            filings.extend(settled_to_file(settlement, inventory, known)?);
+        }
         Ok(Self { inventory, filings })
     }
 }
@@ -359,14 +352,9 @@ async fn file_one(
             format!("maybe {round} {id} {} {}", it.reference, title.join(" "))
         }));
     }
-    if words.is_none() && (one.shared || projects.len() > 1) {
-        let why = if one.shared {
-            "its report holds more than this defect"
-        } else {
-            "the epic is of several projects"
-        };
+    if words.is_none() && projects.len() > 1 {
         lines.push(format!(
-            "word {round} {id}: not filed yet, say it for {project} alone, since {why}"
+            "word {round} {id}: not filed yet, say it for {project} alone, since the epic is of several projects"
         ));
     }
     if !lines.is_empty() {

@@ -19,6 +19,7 @@ use crate::{
         panel_answer::{CLOSE, Fault, OPEN, between_markers, quoted},
     },
     redact_secrets,
+    text::balanced_fence_line_indices,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -124,7 +125,9 @@ pub fn split(answer: &str) -> Option<(String, String)> {
     let close = lines.iter().rposition(|line| line.trim_end() == CLOSE)?;
     let open = (lines[..close].iter()).rposition(|line| line.trim_end() == OPEN)?;
     let within = &lines[open..close];
-    let at = open + within.iter().position(|line| line.starts_with(LISTS))?;
+    let fenced = balanced_fence_line_indices(within);
+    let is_lists = |at: &usize| within[*at].starts_with(LISTS) && !fenced.contains(at);
+    let at = open + (0..within.len()).find(is_lists)?;
     Some((
         format!(
             "{}\n{}\n",
@@ -390,13 +393,15 @@ impl Demands {
         let lines = about(answer, &self.revisions)?;
         let mut opinions: Vec<Option<Opinion>> = vec![None; self.words.len() + 1];
         let mut last = None;
-        for line in lines.iter().skip(1) {
+        let fenced = balanced_fence_line_indices(&lines);
+        for (at, line) in lines.iter().enumerate().skip(1) {
             if line.starts_with("unread:") && last.is_none() {
                 return Err(Fault::new(
                     "you could not read what you need to judge".to_owned(),
                 ));
             }
-            let Some(heading) = line.strip_prefix("## ") else {
+            let heading = line.strip_prefix("## ").filter(|_| !fenced.contains(&at));
+            let Some(heading) = heading else {
                 match last.and_then(|at: usize| opinions[at].as_mut()) {
                     Some(opinion) => push(&mut opinion.why, line),
                     None => before_headings(line)?,

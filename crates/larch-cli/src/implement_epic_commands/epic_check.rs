@@ -11,7 +11,7 @@ use super::{
     binding::{Pace, job_pace, with_forge},
     epic_driver::{
         self, answered_again, begins, count_lost, dir, filed, filing, in_turn, keep, log, lost,
-        post, questions, standing, stands, through_outages, unread, waiting, with_calls,
+        post, standing, stands, through_outages, unread, waiting, with_calls,
     },
     epic_resolution,
     epic_snapshot::{self, clones, left_by, mapped, messages, named_by, tree, trees},
@@ -27,12 +27,12 @@ use super::{
 };
 use crate::review_engine_commands::{
     driving::written,
-    grand::{Calls, GENERIC, Question, WHOLE, take_judgment},
+    grand::{Calls, GENERIC, WHOLE, take_judgment},
     keeping::REVIEWS,
     local_findings::{Past, past},
     records::{Read, Records},
     repair_check::since,
-    sorting::{Begin, at_once},
+    settling::{Begin, at_once},
     verifying::{Merged, SUBJECT},
 };
 use larch_adapters::runtime::LarchRuntime;
@@ -403,7 +403,7 @@ fn unseen(rounds: &[Past]) -> Vec<(&Obligation, &Claim)> {
     let searches = rounds
         .iter()
         .filter(|it| matches!(it.claims.place.unit, Unit::Epic { .. }));
-    let searches: Vec<_> = searches.map(|it| (&it.claims, &it.settlement)).collect();
+    let searches: Vec<_> = searches.map(|it| &it.claims).collect();
     still_unseen(&searches)
 }
 
@@ -432,6 +432,25 @@ pub(super) fn named_smaller(run: &Run) -> Result<Vec<String>, String> {
     Ok(verified.into_iter().flat_map(|it| it.noted).collect())
 }
 
+/// How each settled round and check of `cycle` was settled, and each of what ends the
+/// epic: a line for the log.
+fn settlings(run: &Run, cycle: u8) -> Result<Vec<String>, String> {
+    epic_snapshot::with_records(run, |records| {
+        let mut all = Vec::new();
+        for before in records.every()? {
+            let (Unit::Epic { cycle: of } | Unit::Repairs { cycle: of, .. }) = before.place.unit
+            else {
+                all.push(format!("{}: {}", before.place, before.held()?.line()));
+                continue;
+            };
+            if of == cycle {
+                all.push(format!("{}: {}", before.place, before.held()?.line()));
+            }
+        }
+        Ok(all)
+    })
+}
+
 /// Log each decision of `cycle`, the newest one, with its figures, once.
 ///
 /// # Errors
@@ -443,10 +462,14 @@ pub(super) fn log_decided(run: &Run, cycle: u8) -> Result<(), String> {
     if known.cycle() != cycle {
         return Ok(());
     }
-    for (place, line) in known.review().course()?.decided {
-        let own = matches!(place.unit,
-            Unit::Epic { cycle: of } | Unit::Repairs { cycle: of, .. } if of == cycle);
-        if own && !told.lines().any(|it| it == line) {
+    let decided = known.review().course()?.decided.into_iter();
+    let decided = decided.filter(|(place, _)| {
+        matches!(place.unit,
+            Unit::Epic { cycle: of } | Unit::Repairs { cycle: of, .. } if of == cycle)
+    });
+    let settled = settlings(run, cycle)?.into_iter();
+    for line in settled.chain(decided.map(|(_, line)| line)) {
+        if !told.lines().any(|it| it == line) {
             log(run, cycle, &line)?;
             told.push_str(&line);
             told.push('\n');
@@ -1048,16 +1071,11 @@ impl Ready {
             trees: &self.frozen.trees,
             described: &self.subject.described,
         };
-        let of = unit_name(&place.unit);
-        let tell = |all: &[Question]| {
-            let asking = Standing::asking(questions(run, all)?);
-            keep(run, job.dir, &of, asking)
-        };
         let is_late = matches!(place.unit, Unit::Closing { .. });
         let stand = if is_late {
-            merged.late(&self.subject, calls, &tell)?.err()
+            merged.late(&self.subject, calls)?.err()
         } else {
-            merged.verify(&self.subject, calls, &tell)?.err()
+            merged.verify(&self.subject, calls)?.err()
         };
         if let Some(stand) = stand {
             return waiting(run, &stand);

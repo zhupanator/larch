@@ -13,7 +13,7 @@ use crate::{
         read_file, read_optional_file,
         review_first::{filed, sent as of_step},
     },
-    review_engine_commands::records::Records,
+    review_engine_commands::{records::Records, settling::SORTED},
 };
 use larch_core::{
     implement_epic::{epic_snapshot::renamed, relocation::rename_project, sorting::record::Filing},
@@ -71,13 +71,13 @@ fn sent(run: &Run) -> Result<Vec<Sent>, String> {
     epic_snapshot::with_records(run, |records: &Records<'_>| {
         let mut all = Vec::new();
         for before in records.every()? {
-            let filings = before.settled(|settlement, sources, known| {
-                Ok(Due::of(&before.claims, Some((settlement, sources, known)))?.filings)
-            })?;
+            let held = before.held()?;
+            let settled = Some((&held.settlement, held.earlier.as_slice()));
+            let filings = Due::of(&held.claims, settled)?.filings;
             let one = Sent {
-                report: records.claims_file(&before.claims.place),
+                report: before.dir.join(SORTED),
                 talk: before.dir.clone(),
-                claims: before.claims.clone(),
+                claims: held.claims,
                 filings,
             };
             all.push(one.renamed(before.moves)?);

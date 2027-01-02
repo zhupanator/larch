@@ -24,7 +24,7 @@ mod phase_order_tests {
         closing::kept_private, epic_snapshot, finding::judged::of_epic::withheld,
     };
     use crate::review_engine_commands::{
-        grand_tests::review_engine_grand_tests::sorted, records::LEDGER,
+        grand_tests::review_engine_grand_tests::verdict, records::LEDGER,
     };
     use larch_core::implement_epic::{
         blocks, closing,
@@ -38,9 +38,9 @@ mod phase_order_tests {
     use larch_core::review_engine::{
         call::{CallId, Duty},
         conversation::Launched,
-        decision::Decision,
         record::write,
         subject::{Assignment, Party, Place, Unit},
+        verdict::Side,
     };
     use larch_test_support::RecordedGit;
     use std::{
@@ -352,12 +352,12 @@ mod phase_order_tests {
         );
     }
 
-    /// An older defect that the judge sends to be filed gets its issue once, before the
+    /// An older defect that the voices send to be filed gets its issue once, before the
     /// epic can be closed.
     #[test]
     fn an_older_defect_gets_its_issue_before_the_end() {
         let mut whole = Whole::new(1);
-        whole.review.borrow_mut().judge = || sorted("B001 | FILE | older | src/a.rs:1 has it");
+        whole.review.borrow_mut().judge = || verdict("B001 | file | moderate | src/a.rs:1 has it");
         whole.halts_in(Phase::Resolution);
         let forge = whole.host.looped.world.forge.clone();
         let filed = || {
@@ -408,8 +408,8 @@ mod phase_order_tests {
         let forge = whole.host.looped.world.forge.clone();
         forge.add_issue(&format!("{app}#8"), "It is slow", "See src/a.rs.");
         let claims = [
-            ("src/a.rs:1", "an old stop", Decision::FileOlder),
-            ("src/a.rs:2", "an old security hole", Decision::FileOlder),
+            ("src/a.rs:1", "an old stop", Side::File),
+            ("src/a.rs:2", "an old security hole", Side::File),
         ];
         let unit = Unit::Child {
             step: "s1".to_owned(),
@@ -814,7 +814,7 @@ mod phase_order_tests {
 
     #[test]
     fn a_new_session_goes_on_among_the_repairs() {
-        a_new_session_goes_on_in(Phase::Repairs, 12);
+        a_new_session_goes_on_in(Phase::Repairs, 9);
     }
 
     #[test]

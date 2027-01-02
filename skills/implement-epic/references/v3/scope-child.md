@@ -1,6 +1,6 @@
 # What a child's review covers
 
-**Consumer**: Every reviewer that searches a child's change under protocol 3, and the judge of what they raise.
+**Consumer**: Every reviewer that searches a child's change under protocol 3, and the two who settle what they raise.
 
 **Contract**: What is reviewed, what is required of it, and which files say so. The command fills the marks.
 

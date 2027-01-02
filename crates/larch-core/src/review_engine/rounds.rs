@@ -12,13 +12,11 @@ use super::{
     checked::Checked,
     claims::{Inventory, Sorting},
     conversation::role,
-    discussion::Sources,
     left::{Carried, Cause, Gap, LastRepair, Left},
     panel::{Level, ROLES, Right},
-    position::{Positions, View, Wording},
-    record::{Fault, Record, RecordRef, write},
+    record::{Record, RecordRef, write},
     repairs::{Answer, Due, Push, Repairs},
-    settled::{Disagreement, Item, Settled, Settlement, Stand},
+    settled::{Contest, Settlement},
     subject::{ClaimRef, Commit, Place, Revision, Unit},
 };
 
@@ -32,7 +30,10 @@ pub struct Round {
     /// first.
     pub checked: Option<Checked>,
     pub claims: Option<Inventory>,
+    /// The newest one, after the owner's contest if there was one.
     pub settlement: Option<Settlement>,
+    /// What the owner contests of it.
+    pub contest: Option<Contest>,
     /// Each push that answered something, in order. A round has one that
     /// repairs, and only the last round can have more.
     pub repairs: Vec<Push>,
@@ -46,7 +47,6 @@ pub struct History<'a> {
     pub place: &'a Place,
     /// Every round that has begun, in order.
     pub rounds: &'a [Round],
-    pub positions: &'a dyn Fn(&RecordRef) -> Result<Positions, Fault>,
 }
 
 /// The next operation, with the round it belongs to.
@@ -56,9 +56,7 @@ pub enum Next {
     Search,
     /// The frontier reviewer checks the repairs of the round before.
     Check { round: u8 },
-    /// The new claims go to the judge.
-    Sort { round: u8 },
-    /// The negotiators settle what the judge kept.
+    /// The two voices settle the new claims.
     Settle { round: u8 },
     /// All of this is repaired in one push.
     Repair { round: u8, due: Vec<Due> },
@@ -136,15 +134,8 @@ impl History<'_> {
             (Some(checked), Some(repairs)) => checked.still_due(repairs),
             _ => Vec::new(),
         };
-        if let (Some(settlement), Some(inventory)) = (&of.settlement, &of.claims) {
-            let sources = Sources {
-                inventory,
-                positions: self.positions,
-            };
-            for item in &settlement.items {
-                due.extend(Due::of(item, &sources)?);
-            }
-        }
+        let settled = of.settlement.iter().flat_map(|it| &it.items);
+        due.extend(settled.filter_map(Due::of));
         for known in of.claims.iter().flat_map(|claims| &claims.known) {
             for back in self.returned(&known.claim)? {
                 if due.iter().all(|it| it.cause != back.cause) {
@@ -156,27 +147,15 @@ impl History<'_> {
     }
 
     /// What was settled to repair for `claim`, which a later round found again:
-    /// the defect is back, and is due under the conditions it had. A claim that
-    /// was split is in several items.
+    /// the defect is back, and is due under the conditions it had.
     fn returned(&self, claim: &ClaimRef) -> Result<Vec<Due>, String> {
         let of = usize::from(claim.place.round).checked_sub(1);
         let Some(of) = of.and_then(|before| self.rounds.get(before)) else {
             return Err(format!("{} has no claims", claim.place));
         };
-        let (Some(settlement), Some(inventory)) = (&of.settlement, &of.claims) else {
-            return Ok(Vec::new());
-        };
-        let sources = Sources {
-            inventory,
-            positions: self.positions,
-        };
-        let mut due = Vec::new();
-        for item in &settlement.items {
-            if item.claims.contains(claim) {
-                due.extend(Due::of(item, &sources)?);
-            }
-        }
-        Ok(due)
+        let items = of.settlement.iter().flat_map(|it| &it.items);
+        let own = items.filter(|it| it.claims.contains(claim));
+        Ok(own.filter_map(Due::of).collect())
     }
 
     /// The repairs of the round before `round`.
@@ -315,7 +294,7 @@ impl History<'_> {
             place: self.at(round),
             revisions: revisions.to_vec(),
             repairs,
-            disagreements: self.disagreements()?,
+            disagreements: self.disagreements(),
             open: Vec::new(),
             gaps: (self.rounds.iter())
                 .flat_map(|it| it.gaps.clone())
@@ -332,36 +311,26 @@ impl History<'_> {
         pushed.or_else(read).map(Vec::as_slice)
     }
 
-    /// Every disagreement of every round, its texts in full.
-    fn disagreements(&self) -> Result<Vec<Carried>, String> {
+    /// Every disagreement of every round.
+    fn disagreements(&self) -> Vec<Carried> {
         let mut all = Vec::new();
         for round in self.rounds {
-            let (Some(settlement), Some(inventory)) = (&round.settlement, &round.claims) else {
-                continue;
-            };
-            let sources = Sources {
-                inventory,
-                positions: self.positions,
-            };
-            all.extend(disagreements(settlement, &sources)?);
+            if let (Some(settlement), Some(inventory)) = (&round.settlement, &round.claims) {
+                all.extend(disagreements(settlement, inventory));
+            }
         }
-        Ok(all)
+        all
     }
 }
 
-/// Every disagreement that `settlement` leaves, its texts in full.
-///
-/// # Errors
-/// A text that `sources` lack.
-pub fn disagreements(
-    settlement: &Settlement,
-    sources: &Sources<'_>,
-) -> Result<Vec<Carried>, String> {
-    let apart = settlement.items.iter();
-    let apart = apart.filter_map(|it| Some((it, it.disagreement.as_ref()?)));
-    apart
-        .map(|(item, apart)| carried(item, apart, sources))
-        .collect()
+/// Every item of `settlement` on which the voices ended apart. `inventory` has its
+/// claims.
+pub fn disagreements<'a>(
+    settlement: &'a Settlement,
+    inventory: &'a Inventory,
+) -> impl Iterator<Item = Carried> + 'a {
+    let items = settlement.items.iter();
+    items.filter_map(|item| Carried::of(item, inventory))
 }
 
 /// What the round still lacks before its repairs, `None` when all is settled.
@@ -371,7 +340,7 @@ fn unread(round: u8, of: &Round) -> Result<Option<Next>, String> {
     }
     let Some(claims) = &of.claims else {
         return Ok(Some(if round > 1 {
-            Next::Sort { round }
+            Next::Settle { round }
         } else {
             Next::Search
         }));
@@ -394,60 +363,11 @@ fn unread(round: u8, of: &Round) -> Result<Option<Next>, String> {
         }
     }
     if claims.sorting == Sorting::Pending {
-        return Ok(Some(Next::Sort { round }));
+        return Ok(Some(Next::Settle { round }));
     }
-    let open = of.settlement.is_none() && claims.needs_discussion()?;
+    let open = match &of.settlement {
+        None => !claims.claims.is_empty(),
+        Some(settlement) => of.contest.is_some() != settlement.contest.is_some(),
+    };
     Ok(open.then_some(Next::Settle { round }))
-}
-
-/// `item`'s disagreement as another session reads it, which has none of the
-/// records that a wording may refer to.
-fn carried(item: &Item, apart: &Disagreement, sources: &Sources<'_>) -> Result<Carried, String> {
-    let full = |wording: &Wording| {
-        let text = sources.condition(wording)?;
-        Ok::<_, String>(Wording::Text(Box::new(text)))
-    };
-    let mut views = Vec::new();
-    for stand in &apart.views {
-        let view = match &stand.view {
-            View::Repair {
-                severity,
-                condition,
-            } => View::Repair {
-                severity: *severity,
-                condition: full(condition)?,
-            },
-            other => other.clone(),
-        };
-        views.push(Stand {
-            view,
-            ..stand.clone()
-        });
-    }
-    let outcome = match &item.outcome {
-        Settled::Repair {
-            severity,
-            condition,
-            choice,
-        } => Settled::Repair {
-            severity: *severity,
-            condition: full(condition)?,
-            choice: choice.clone(),
-        },
-        other => other.clone(),
-    };
-    let about = item.claims.iter().filter_map(|of| {
-        let claims = &sources.inventory.claims;
-        let claim = claims.iter().find(|claim| claim.id == of.claim)?;
-        Some(format!("{}: {}", claim.at, claim.title))
-    });
-    Ok(Carried {
-        item: item.id.clone(),
-        about: about.collect(),
-        outcome,
-        disagreement: Disagreement {
-            views,
-            ..apart.clone()
-        },
-    })
 }

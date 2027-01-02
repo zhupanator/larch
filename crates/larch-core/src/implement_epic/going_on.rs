@@ -12,7 +12,7 @@
 
 use super::{
     epic_snapshot::{TreePath, map::Interface},
-    grand_review::{Finding, Findings, New, Reference, Repair, named, repaired_in},
+    grand_review::{Finding, Findings, New, Reference, named, repaired_in},
     phases::{LIMIT, Phase, Position, SEARCHES},
     repair_children::{Left, Searched, left, moved_defects, repaired_by},
     sorting::record::is_private,
@@ -650,12 +650,9 @@ impl Review<'_> {
             {
                 continue;
             }
-            let open = (finding.told.as_ref())
-                .is_some_and(|told| matches!(told.repair, Repair::Open { .. }));
             let why = match verdict {
                 Some(it) if it.done => format!("it is back after its repair by {}", it.step),
                 Some(it) => format!("its repair by {} doesn't hold: {}", it.step, it.why),
-                None if open => "no repair was possible".to_owned(),
                 None => "nobody has repaired it".to_owned(),
             };
             // A checker's reason was never told as a finding's text is.

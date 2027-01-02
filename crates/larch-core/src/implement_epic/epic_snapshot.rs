@@ -32,6 +32,8 @@ use crate::{
         left::{self, Cause, Gap, LastRepair, Left, Open},
         localizing::{MARK, as_name},
         record::Record,
+        settled::Settled,
+        settling::word,
         subject::{
             Commit, Digest, Evidence, ItemId, Obligation, Place, Revision, Unit, distinct, filled,
         },
@@ -867,20 +869,8 @@ impl Handed {
                 facts
             }
             Self::Disagreement(one) => {
-                let views = one.disagreement.views.iter();
-                let evidence = views.flat_map(|view| {
-                    let refuted = view.refutations.iter().map(|it| &it.evidence);
-                    let against = view.against.iter().map(|it| &it.evidence);
-                    let own = view.evidence.iter().chain(&view.changed);
-                    own.chain(refuted).chain(against)
-                });
-                let decided = one.disagreement.refuted_by.iter().map(|it| &it.evidence);
                 let mut facts = one.about.clone();
-                for fact in evidence.chain(decided).map(shown) {
-                    if !facts.contains(&fact) {
-                        facts.push(fact);
-                    }
-                }
+                facts.extend(one.said.iter().map(|it| word(&it.verdict)));
                 facts
             }
             Self::Open(open) => vec![open.why.clone()],
@@ -1084,7 +1074,11 @@ pub fn carried_from(left: &Left) -> Result<Vec<Carried>, String> {
         };
         add("repair", &name, Handed::Repair(repair.clone()))?;
     }
-    for one in &left.disagreements {
+    // One that was left is settled, and what both said last stays in the record. One that
+    // is repaired, since a voice maintained that it is severe, is looked at again.
+    let repaired =
+        (left.disagreements.iter()).filter(|it| matches!(it.outcome, Settled::Repair { .. }));
+    for one in repaired {
         add(
             "disagreement",
             one.item.as_str(),
@@ -1520,6 +1514,17 @@ impl Snapshot {
         self.revisions
             .iter()
             .find(|it| (it.project.as_str(), it.branch.as_str()) == (project, branch))
+    }
+
+    /// The files with the patches of the landed changes and of what others changed there
+    /// since, as context, where `own` takes the paths of one.
+    pub fn patches(&self, own: impl Fn(&[Touched]) -> bool) -> Vec<String> {
+        // One whose commits nobody knows has no patch.
+        let changes = (self.gathered.changes.iter())
+            .filter(|it| own(&it.paths) && it.patched().is_some())
+            .map(Change::patch);
+        let later = self.later.iter().filter(|it| own(&it.paths));
+        changes.chain(later.map(LaterEdit::patch)).collect()
     }
 
     /// Each path that the epic's work changed, once, with its changed lines.

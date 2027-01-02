@@ -23,7 +23,7 @@ pub(super) mod grand_driver_tests {
             session_requests::{requests_of, save},
         },
         review_engine_commands::grand_tests::review_engine_grand_tests::{
-            a_round, frozen, judged, kept, positions, wants,
+            a_round, frozen, judged, kept, to_request,
         },
     };
     use larch_core::{
@@ -168,9 +168,9 @@ pub(super) mod grand_driver_tests {
         };
         let done = review_at(
             &args,
-            &|review, begin, lost, tell| {
+            &|review, begin, lost| {
                 let judge = finds_one.then_some(kept as fn() -> _);
-                a_round(review, (begin, lost), tell, (&launched, judge))
+                a_round(review, (begin, lost), (&launched, judge))
             },
             &Pace::fake(Host::now()),
             &host.settings,
@@ -497,15 +497,6 @@ pub(super) mod grand_driver_tests {
         assert_eq!(host.next(), "start @cycle-1.1");
         assert_eq!(host.started("@cycle-1.1", "id-d", "grand 1"), "wait -");
         told(host, Some(("round-1/map", map)));
-        for (question, answer) in [
-            ("round-1/positions-1", wants("driver")),
-            ("round-1/positions-2", wants("driver")),
-            ("round-1/choice", "## C1-R1-B001. as 2\n".to_owned()),
-        ] {
-            let (name, request) = asks(host);
-            assert_eq!(name, question);
-            told(host, Some((&name, &positions(&request, &answer))));
-        }
     }
 
     /// The same, and the driver has said it.
@@ -513,7 +504,7 @@ pub(super) mod grand_driver_tests {
         until_asked(host, map);
         let (name, request) = asks(host);
         assert_eq!(name, "round-1/repairs");
-        told(host, Some((&name, &positions(&request, GROUP))));
+        told(host, Some((&name, &to_request(&request, GROUP))));
     }
 
     /// Acceptance 1: a defect goes through the driver's judgments alone to the step
@@ -598,7 +589,7 @@ pub(super) mod grand_driver_tests {
             child_limit: true,
         }];
         host.run.save_found(&rows).expect("rows");
-        let old = positions(&request, GROUP);
+        let old = to_request(&request, GROUP);
         let why = turn(&host, Some(("round-1/repairs", &old))).expect_err("old");
         assert!(why.contains("has changed since"), "{why}");
         // The same turn goes on.
@@ -614,7 +605,7 @@ pub(super) mod grand_driver_tests {
         assert_ne!(shown(&host).1, fresh);
         fs::write(place.join("stand-round-1.json"), before).expect("the older one");
         let fresh = shown(&host).1;
-        told(&host, Some(("round-1/repairs", &positions(&fresh, GROUP))));
+        told(&host, Some(("round-1/repairs", &to_request(&fresh, GROUP))));
         let done = review_of(&host, &[], true).0.expect("a round").lines;
         assert!(done.contains(&"done".to_owned()), "{done:?}");
     }

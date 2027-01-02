@@ -5,7 +5,6 @@ mod review_engine_searching_tests {
         keeping::Keeper,
         keeping_tests::review_engine_keeping_tests::ledger,
         searching::{Asked, Searched, lines, rule_files, search, together},
-        sorting::{self, Sorted, sort},
     };
     use crate::implement_epic_commands::review_cli::ReviewClone;
     use larch_core::implement_epic::cost::prices::Billing;
@@ -15,7 +14,6 @@ mod review_engine_searching_tests {
         evidence::{AnswerFile, Findings},
         panel::{Level, Panel, Reviewer},
         searching::{A_CLONE, Material, collect},
-        sorting as judging,
         subject::{Assignment, Commit, Party, Place, Revision, Unit},
     };
     use larch_test_support::{FakeProcessRunner, RunFolder, git};
@@ -203,14 +201,10 @@ mod review_engine_searching_tests {
     }
 
     /// Acceptance 4 and 8, at both levels: every finder searches at the same
-    /// time, what two of them say alike is one claim, and the judge decides all
-    /// of it in one call of its own.
+    /// time, and what two of them say alike is one claim.
     #[test]
-    fn a_rounds_findings_reach_the_judge() {
-        for (unit, finders, judge) in [
-            (child(), 2, "child-judge"),
-            (Unit::Epic { cycle: 1 }, 6, "epic-judge"),
-        ] {
+    fn a_rounds_finders_search_at_once() {
+        for (unit, finders) in [(child(), 2), (Unit::Epic { cycle: 1 }, 6)] {
             let folder = RunFolder::new();
             let root = folder.path();
             let (begun, more) = (Mutex::new(0), Condvar::new());
@@ -234,46 +228,6 @@ mod review_engine_searching_tests {
                 collect((&place, &revisions()), &found, Vec::new(), &[]).expect("claims");
             assert_eq!(inventory.claims.len(), 2);
             assert_eq!(inventory.claims[0].from.len(), 2);
-
-            let calls = Mutex::new(Vec::new());
-            let keeper = Keeper {
-                root,
-                subject: SUBJECT,
-                unit: &unit,
-            };
-            let asked = sorting::Asked {
-                dir: &root.join("sorting"),
-                conversation: &|assignment| keeper.conversation(&party(judge), assignment),
-                inventory: &inventory,
-                panel: &Panel::shipped().expect("panel"),
-                runs_on: &runs_on,
-                material: &judging::Material {
-                    scope: "`issue.md` is the issue.",
-                    files: &[],
-                    spec: &[],
-                    known_as: &[],
-                },
-                lines: &|_| Ok(9),
-                limit: judging::PART_TOKENS,
-                holds: &|_| Ok(true),
-                ledger: ledger(),
-                lost: &[],
-                begin: None,
-                restored: None,
-            };
-            let sorted = sort(&asked, &|call: &CallId, chosen: &Launch, _: &Path| {
-                assert!(chosen.resume.is_none() && call.duty == Duty::Sort);
-                calls.lock().expect("calls").push(call.reviewer.clone());
-                Ok(brought(
-                    Ran::Answered,
-                    "B001 | KEEP | harm | src/a.rs:1 loses it\nB002 | DISCARD | minor | a rerun",
-                ))
-            });
-            let Ok(Sorted::Done(sorted)) = sorted else {
-                panic!("not sorted");
-            };
-            assert_eq!(*calls.lock().expect("calls"), [party(judge)]);
-            assert_eq!(sorted.needs_discussion(), Ok(true));
         }
     }
 

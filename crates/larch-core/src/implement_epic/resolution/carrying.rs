@@ -11,7 +11,7 @@ use crate::{
         epic_snapshot::{Carried, is_kept_private},
         fell_short::FellShort,
         going_on::Harm,
-        grand_review::{Finding, Findings, Reference, Repair, Told, operation},
+        grand_review::{Finding, Findings, Reference, Told, operation},
         phases::mark_of,
         sorting::record::is_private,
         table::{epic_for, one_line, project_of},
@@ -210,9 +210,7 @@ impl Operation {
                         proof,
                         evidence: own.iter().flat_map(|it| it.evidence.clone()).collect(),
                     },
-                    repair: Repair::Agreed {
-                        text: part.what.clone(),
-                    },
+                    repair: part.what.clone(),
                     fell_short: self.fell_short(part.project),
                 })),
             };
@@ -672,9 +670,7 @@ pub fn found_late(harm: &Harm, prs: &[String], projects: &[String]) -> Vec<Open>
                     proof: "A test that fails without the change".to_owned(),
                     evidence: Vec::new(),
                 },
-                repair: Repair::Open {
-                    why: "no repair was settled".to_owned(),
-                },
+                repair: "No repair was settled.".to_owned(),
                 fell_short: Vec::new(),
             })),
         },

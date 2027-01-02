@@ -517,15 +517,20 @@ pub fn is_on(item: &Carried, at: &str, said: &[&str]) -> bool {
         .flat_map(|it| words(it))
         .map(|it| it.0)
         .collect();
-    let changed: BTreeSet<&String> = match &item.what {
-        Handed::Repair(repair) => repair.changes.iter().flat_map(|it| &it.paths).collect(),
-        _ => BTreeSet::new(),
+    // A path can have any character, so it is looked for whole.
+    let is_changed = match &item.what {
+        Handed::Repair(repair) => {
+            let mut paths = repair.changes.iter().flat_map(|it| &it.paths);
+            paths.any(|it| at.contains(it.as_str()))
+        }
+        _ => false,
     };
     // A file at the root can have a name like any word: alone it is a place.
     let mut alone = at.split([',', ';']).map(str::trim);
-    at.contains(item.id.as_str())
+    is_changed
+        || at.contains(item.id.as_str())
         || said.iter().any(|it| it.contains(item.id.as_str()))
-        || words(at).any(|(it, is_path)| changed.contains(&it) || is_path && told.contains(&it))
+        || words(at).any(|(it, is_path)| is_path && told.contains(&it))
         || alone.any(|it| {
             !it.contains(char::is_whitespace) && words(it).any(|(it, _)| told.contains(&it))
         })

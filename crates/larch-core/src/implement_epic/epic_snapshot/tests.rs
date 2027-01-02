@@ -1330,6 +1330,7 @@ After the list.
             item: item(),
             severity: Severity::Blocking,
             why: "no test shows it".to_owned(),
+            changed: Vec::new(),
         });
         assert_eq!(open.facts(), ["no test shows it"]);
         let gap = Handed::Gap(Gap {
@@ -1446,13 +1447,23 @@ After the list.
             done: false,
             why: "it is still wrong".to_owned(),
         };
-        // Of a private one the files too, whatever their names.
+        // Of a private one the files too, whatever their names, also where the check is the
+        // first to tell that it is private.
         let mut private = changed.clone();
         private.id = kept_private(&private.id).expect("an item");
-        for (one, is_it) in [(private, true), (changed, false)] {
+        let telling = Verdict {
+            why: "an attacker steals the credential".to_owned(),
+            ..verdict.clone()
+        };
+        for (one, verdict, is_it) in [
+            (private, &verdict, true),
+            (changed.clone(), &telling, true),
+            (changed, &verdict, false),
+        ] {
             let mut carried = vec![one];
-            let harms = left_harms(&carried, std::slice::from_ref(&verdict)).expect("harms");
+            let harms = left_harms(&carried, std::slice::from_ref(verdict)).expect("harms");
             found_wrong(&mut carried, &harms, 1).expect("marked");
+            assert_eq!(is_kept_private(&carried[0].id), is_it);
             for at in ["src/b.rs:4", "src/[id]/page (1).tsx:4", "Makefile:8"] {
                 assert_eq!(is_on(&carried[0], at, &[]), is_it, "{at}");
             }
@@ -1562,6 +1573,7 @@ After the list.
                         item: ItemId::new("s1.q3").expect("an item"),
                         severity: Severity::Blocking,
                         why,
+                        changed: Vec::new(),
                     }),
                     demands: None,
                 };

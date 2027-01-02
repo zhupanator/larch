@@ -377,12 +377,17 @@ pub struct GitLabNote {
 }
 
 impl GitLabNote {
-    /// Whether only the project's members may read it. An answer that doesn't say so is
-    /// taken for one.
     #[must_use]
     pub fn members_only(&self) -> bool {
-        self.internal != Some(false)
+        is_for_members(self.internal)
     }
+}
+
+/// Whether only the project's members may read a note that GitLab calls `internal`. One
+/// of which it doesn't say so is taken for one.
+#[must_use]
+pub fn is_for_members(internal: Option<bool>) -> bool {
+    internal != Some(false)
 }
 
 /// A merge request named by a resource state event.

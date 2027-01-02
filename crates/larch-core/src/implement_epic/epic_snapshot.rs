@@ -892,6 +892,19 @@ pub enum Handed {
 }
 
 impl Handed {
+    /// The files that its repair changed, as far as it knows them.
+    #[must_use]
+    pub fn changed(&self) -> Vec<String> {
+        match self {
+            Self::Repair(repair) => {
+                let paths = repair.changes.iter().flat_map(|it| &it.paths);
+                paths.map(ToString::to_string).collect()
+            }
+            Self::Open(open) => open.changed.clone(),
+            _ => Vec::new(),
+        }
+    }
+
     /// What it says of the code, and the evidence, for a judge who may know no
     /// earlier judgment: without a grade, an outcome, a side or a reviewer.
     #[must_use]
@@ -1030,10 +1043,6 @@ fn item_id(parts: &[&str]) -> Result<ItemId, String> {
     let text = parts.join(".");
     ItemId::new(&text.replace(|c| !kept(c), "-"))
 }
-
-/// How the line of a path begins that a repair changed, in the words of an item that is
-/// left open and kept private.
-pub(super) const CHANGED: &str = "changed: ";
 
 /// The part of an item's id that says that the item is kept private.
 const KEPT_PRIVATE: &str = "kept-private";
@@ -1294,6 +1303,7 @@ pub fn shown_before(
                     item: finding.known_as().clone(),
                     severity: finding.severity,
                     why,
+                    changed: Vec::new(),
                 }),
                 demands: None,
             });
@@ -1318,15 +1328,19 @@ pub fn found_wrong(carried: &mut Vec<Carried>, harms: &[Harm], cycle: u8) -> Res
         } else {
             harm.defect.clone()
         };
+        let own = carried
+            .iter()
+            .position(|it| bare_name(&it.id) == bare_name(&harm.defect));
+        let own = own.or_else(|| carried.iter().position(is_it));
+        // A later finding in one of its files may be about it.
+        let changed = own.filter(|_| is_kept_private(&id));
         let what = Handed::Open(Open {
             item: harm.defect.clone(),
             severity: harm.severity,
             why: harm.why.clone(),
+            changed: changed.map_or_else(Vec::new, |at| carried[at].what.changed()),
         });
-        let own = carried
-            .iter()
-            .position(|it| bare_name(&it.id) == bare_name(&harm.defect));
-        if let Some(at) = own.or_else(|| carried.iter().position(is_it)) {
+        if let Some(at) = own {
             (carried[at].id, carried[at].what) = (id.clone(), what);
             carried.retain(|it| it.id == id || !is_it(it));
         } else {

@@ -257,8 +257,8 @@ async fn read(
 }
 
 /// The text of `other`, or why it is not staged. A pull request is not: its
-/// comments may hold what other reviewers found. An issue's own comments are in the
-/// text `with_comments` alone.
+/// comments may hold what other reviewers found. Of an issue's own comments those that
+/// only members can read are left out.
 async fn referred(forge: &dyn RunForge, other: &str) -> Result<Result<String, String>, String> {
     let gone = |kind| {
         matches!(

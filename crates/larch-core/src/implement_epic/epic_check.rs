@@ -8,7 +8,7 @@
 //! whether it changed something that others rely on, which no map tells whole.
 
 use super::{
-    epic_snapshot::{CHANGED, Carried, Handed, TreePath, is_kept_private, shown},
+    epic_snapshot::{Carried, Handed, TreePath, is_kept_private, shown},
     fell_short::{disputed, said},
     going_on::{Condition, Harm, Repaired},
     grand_review::{Findings, New, Reference, named, private_item},
@@ -271,11 +271,6 @@ pub(super) fn left_harms(left: &[Carried], verdicts: &[Verdict]) -> Result<Vec<H
         if let Handed::Repair(repair) = &one.what {
             for one in due.evidence.iter().chain(&repair.fix.evidence()) {
                 let _ = writeln!(why, "{}", shown(one));
-            }
-            if is_kept_private(&one.id) {
-                for path in repair.changes.iter().flat_map(|it| &it.paths) {
-                    let _ = writeln!(why, "{CHANGED}{path}");
-                }
             }
         }
         why.push_str(&told.why);

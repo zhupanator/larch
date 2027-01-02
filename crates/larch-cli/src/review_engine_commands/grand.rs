@@ -238,7 +238,7 @@ impl Review<'_> {
         self.hold_map(&map)?;
         let earlier = past(&self.kept().before(Some(&self.place()))?)?;
         let material = material(self.snapshot, &map, &BTreeMap::new())?;
-        let inventories: Vec<Inventory> = earlier.iter().map(|it| it.claims.clone()).collect();
+        let inventories = (earlier.iter().map(Past::told)).collect::<Result<Vec<_>, _>>()?;
         let found = match self.found(&map, (&inventories, &material), calls, discover)? {
             Ok(found) => found,
             Err(stand) => return Ok(stand),

@@ -41,7 +41,7 @@ use larch_core::{
             map::{Interface, Judged, Map, inventory},
             named_in, place, renamed, shown_before, tree_name, unknown_rest,
         },
-        forge::{EpicView, ForgeKind, Issue, RunForge, for_review},
+        forge::{EpicView, ForgeKind, Issue, RunForge, for_review, left_out_line},
         going_on::Harm,
         landed::{Landed, LandedGit as _, Landing},
         lift_carry::CarryGit as _,
@@ -269,8 +269,11 @@ pub(super) async fn left_by(
     let mut all = match left {
         Some(left) => {
             let shown = carried_from(&left)?;
-            let mut all = carried_from(&with_words(forge, run, step, left).await?)?;
-            for one in all.iter_mut().filter(|it| !shown.contains(it)) {
+            let told = with_words(forge, run, step, left).await?;
+            // Where the words are gone, the PR still shows that it lacks them.
+            let is_lost = told.lacks_words();
+            let mut all = carried_from(&told)?;
+            for one in (all.iter_mut()).filter(|it| is_lost || !shown.contains(it)) {
                 one.id = kept_private(&one.id)?;
             }
             all
@@ -363,9 +366,7 @@ async fn commented(forge: &dyn RunForge, source: Source) -> Result<(Source, Vec<
     if others > 0 {
         lines.push(format!("outside {name}: {others} comment(s) of accounts that aren't known to write there don't count"));
     }
-    if internal > 0 {
-        lines.push(format!("internal {name}: {internal} comment(s) that only members can read aren't shown to the reviewers"));
-    }
+    lines.extend(left_out_line(name, internal));
     Ok((source.commented(comments), lines))
 }
 

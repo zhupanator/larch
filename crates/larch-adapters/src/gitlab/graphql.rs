@@ -1521,7 +1521,7 @@ fn work_item_note(note: &Value) -> GitLabWorkItemNote {
         author: text("/author/username"),
         author_id,
         body: text("/body"),
-        members_only: note.get("internal").and_then(Value::as_bool) != Some(false),
+        members_only: is_for_members(note.get("internal").and_then(Value::as_bool)),
     }
 }
 

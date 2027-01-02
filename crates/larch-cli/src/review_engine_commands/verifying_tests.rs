@@ -528,6 +528,7 @@ pub mod review_engine_verifying_tests {
                 item: ItemId::new("s1.F1").expect("an item"),
                 severity: Severity::Critical,
                 why: "it is cut, as src/a.rs and src/b.rs show".to_owned(),
+                changed: Vec::new(),
             }),
         }];
         let done = cycle.late_to_the_end(&|call, stage| match call.duty {

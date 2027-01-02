@@ -685,7 +685,10 @@ pub mod filing_tests {
             (settings.public_files, settings.public_items) = (false, false);
             drop(state);
             let secret = "the billing reader waits";
+            // Of a group's epic nobody can tell.
+            let group = if members { "acme&7" } else { open.as_str() }.to_owned();
             let all = [
+                (Some(vec![group]), members),
                 (Some(vec![open]), false),
                 (Some(vec![own]), members),
                 (Some(vec![other]), true),

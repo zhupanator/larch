@@ -30,7 +30,7 @@ use larch_adapters::{EntryKind, GixRepository, remove_file_if_present};
 use larch_core::{
     GitPath, Head, HeldFile, RepositoryRead as _, Revision as GitRevision,
     implement_epic::{
-        forge::{ChangeRequest, ChangeState, RunForge, for_review},
+        forge::{ChangeRequest, ChangeState, RunForge, for_review, left_out_line},
         lasting_changes::{Listed, listed},
         staging::{issue_text, listed_lines},
         table::project_of,
@@ -660,9 +660,7 @@ pub async fn fix(
     save(&dir, INPUTS, &fixed)?;
     remove_file_if_present(&dir.join(AGAIN))?;
     let mut told = author_lines(fixed.division.lines, &lists);
-    if internal > 0 {
-        told.push(format!("internal {issue}: {internal} comment(s) that only members can read aren't shown to the reviewers"));
-    }
+    told.extend(left_out_line(issue, internal));
     let inputs = Inputs {
         dir,
         commits,

@@ -774,8 +774,11 @@ pub(super) mod epic_check_tests {
         for claim in &mut round.claims.claims {
             claim.carried.clear();
         }
+        let kept = |round: &Past| round.told().expect("claims").claims[0].kept;
+        assert!(!kept(&round));
         round.findings[0].findings[0].private = true;
         assert_eq!(marked(&round), [true]);
+        assert!(kept(&round), "who searches later isn't told of it");
         // Or another item of the round that is the same defect has that finding.
         let first = ItemId::new("C1-R0-B009").expect("an item");
         let finding = &mut round.findings[0].findings[0];

@@ -34,7 +34,7 @@ The search of this round is done, so don't make it again. An answer left out, or
 
 ## A later round
 
-`epic/earlier.md` lists the claims that earlier rounds of this review have raised. Don't report again what was raised on these trees or is closed. Look elsewhere: in code, cases and scenarios that they don't touch, and for relatives of each, the same mistake in another place.
+`epic/earlier.md` lists the claims that earlier rounds of this review have raised. Don't report again what was raised on these trees or is closed. Look elsewhere: in code, cases and scenarios that they don't touch, and for relatives of each, the same mistake in another place. Under `Not shown` it counts claims that are another reviewer's alone: what you find is yours to report, whether it is one of them or not.
 
 What was kept in an earlier cycle has been repaired since, or should have been. Report one of those again if it is still there or back, with its place and failure in the same words.
 

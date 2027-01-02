@@ -11,13 +11,16 @@ mod review_engine_discovering_tests {
         searching::first_call,
     };
     use larch_core::{
-        implement_epic::epic_snapshot::{
-            Carried, Handed, LaterEdit, Touched, TreePath,
-            map::{Drawn, Interface, Judged, Kind, Map},
+        implement_epic::{
+            epic_snapshot::{
+                Carried, Handed, LaterEdit, Touched, TreePath,
+                map::{Drawn, Interface, Judged, Kind, Map},
+            },
+            sorting::Decision,
         },
         review_engine::{
             call::{CallId, Duty},
-            claims::{Claim, Examined, Inventory, Sorting},
+            claims::{Claim, Examined, Group, Inventory, Outcome, Sorting},
             conversation::{Conversation, Launch, Ran, RunsOn},
             costs::{conversation, rows},
             evidence::{AnswerFile, Findings},
@@ -730,6 +733,51 @@ mod review_engine_discovering_tests {
         assert_eq!(panel.launched().len(), 9);
     }
 
+    /// Where an earlier round found something private in a file, a later finding there is
+    /// kept too: its reviewer isn't shown that one, so can't tell that it is the same.
+    #[test]
+    fn a_finding_beside_a_withheld_one_is_kept() {
+        let harm = Decision::KeepHarm;
+        let secret = "an attacker steals the credential";
+        for (decision, fact, file, is_kept) in [
+            (harm, secret, "part1/a.rs", true),
+            (harm, secret, "part2/a.rs", false),
+            (harm, "it is lost", "part1/a.rs", false),
+            // What didn't stand is nothing to keep.
+            (Decision::DiscardMinor, secret, "part1/a.rs", false),
+        ] {
+            let panel = Panel::new(200, Vec::new());
+            let one = |call: &CallId, _: &Launch, stage: &Path| {
+                let is_it = call.reviewer == party("epic-generic");
+                finds(stage, usize::from(is_it), &|_| true)
+            };
+            let mut first = searched(panel.goes(&one));
+            first.claims[0].at = format!("{TREE}/{file}:1");
+            let group = Group {
+                claims: vec![first.claims[0].id.clone()],
+                outcome: Outcome::Decided {
+                    decision,
+                    fact: fact.to_owned(),
+                },
+            };
+            first.sorting = Sorting::Ended {
+                calls: Vec::new(),
+                groups: vec![group],
+                maybe_same: Vec::new(),
+                same: Vec::new(),
+            };
+            let again = |call: &CallId, launch: &Launch, stage: &Path| {
+                let mut said = one(call, launch, stage);
+                said.answer = said.answer.replace("it is gone", "nothing is left of it");
+                said
+            };
+            let second = panel.round((&[first], ledger()), &runs_on, &again);
+            let found = searched(second.expect("a round"));
+            assert_eq!(found.claims.len(), 1);
+            assert_eq!(found.claims[0].kept, is_kept, "{fact}, {file}");
+        }
+    }
+
     /// An agreed repair that still fails is no new claim: no judge sees it, and it
     /// goes to the discussion. What nobody had reviewed is one.
     #[test]
@@ -744,6 +792,7 @@ mod review_engine_discovering_tests {
             item: ItemId::new("s1.F1").expect("id"),
             severity: Severity::Critical,
             why: "the tail is lost".to_owned(),
+            changed: Vec::new(),
         });
         for (what, is_new, name) in [
             (open.clone(), false, "s1.F1"),
@@ -822,6 +871,7 @@ mod review_engine_discovering_tests {
                         item: ItemId::new("s1.F1").expect("id"),
                         severity: Severity::Critical,
                         why: why.clone(),
+                        changed: Vec::new(),
                     }),
                 }],
             );

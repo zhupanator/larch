@@ -1617,6 +1617,7 @@ pub mod child_review_tests {
         let there = left();
         assert_eq!(there.contains("door 4"), lasts, "{there}");
         assert_eq!(there.contains("kept private"), !lasts, "{there}");
+        assert!(there.contains(r#""id":"kept-private."#), "{there}");
     }
 
     /// Acceptance 7: what the review says of security isn't on a PR that anyone reads,

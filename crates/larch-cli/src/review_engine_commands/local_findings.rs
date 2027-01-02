@@ -215,6 +215,39 @@ pub struct Past {
 }
 
 impl Past {
+    /// Its claims for who searches later: each of an item that came to be private is
+    /// marked as kept on this machine, also where only its discussion told that.
+    ///
+    /// # Errors
+    /// A text that is gone.
+    pub fn told(&self) -> Result<Inventory, String> {
+        let mut claims = self.claims.clone();
+        for item in &self.settlement.items {
+            if self.is_private(item)? {
+                let own = |it: &ClaimRef| it.place == self.claims.place;
+                let own: Vec<_> = item.claims.iter().filter(|it| own(it)).collect();
+                for one in &mut claims.claims {
+                    one.kept |= own.iter().any(|it| it.claim == one.id);
+                }
+            }
+        }
+        Ok(claims)
+    }
+
+    fn is_private(&self, item: &Item) -> Result<bool, String> {
+        let positions = |named: &RecordRef| named_in(&self.given, named);
+        let sources = Sources {
+            inventory: &self.claims,
+            positions: &positions,
+        };
+        let found = self.findings.iter().flat_map(|it| &it.findings);
+        // Another item of the round can be the same defect, and have the finding.
+        let first = item.known.as_ref().unwrap_or(&item.id);
+        let mut found = found.filter(|it| it.defect == item.id || it.known_as() == first);
+        Ok(found.any(|it| it.private)
+            || private_item(item, (&self.settlement, &sources), &self.shown)?)
+    }
+
     /// Its standing disagreements, their texts in full. The name of one that is private
     /// says so.
     ///
@@ -232,13 +265,7 @@ impl Past {
             let Some(item) = items.find(|it| it.id == one.item) else {
                 continue;
             };
-            let found = self.findings.iter().flat_map(|it| &it.findings);
-            // Another item of the round can be the same defect, and have the finding.
-            let first = item.known.as_ref().unwrap_or(&item.id);
-            let mut found = found.filter(|it| it.defect == item.id || it.known_as() == first);
-            if found.any(|it| it.private)
-                || private_item(item, (&self.settlement, &sources), &self.shown)?
-            {
+            if self.is_private(item)? {
                 one.item = kept_private(&one.item)?;
             }
         }

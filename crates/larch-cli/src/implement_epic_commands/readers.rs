@@ -252,11 +252,12 @@ pub(super) async fn reads_review(
         return Ok(false);
     };
     let given = prs.iter().chain(&step.issue).chain(&named).chain([&epic]);
+    let given = given.filter(|it| !is_group_epic(it));
     Ok(read_from(forge, &epic, home, given).await)
 }
 
-/// Whether everyone who reads the project `home` can read each of `references`, but for a
-/// group's epic, which is not counted.
+/// Whether everyone who reads the project `home` can read each of `references`. Of a
+/// group's epic the forge doesn't say it, so they can't.
 pub(super) async fn read_from<'r>(
     forge: &dyn RunForge,
     epic: &str,
@@ -265,7 +266,7 @@ pub(super) async fn read_from<'r>(
 ) -> bool {
     let mut readers = Readers::of(forge, epic.to_owned(), None);
     for it in references {
-        if !is_group_epic(it) && !readers.reads_from(home, it).await {
+        if !readers.reads_from(home, it).await {
             return false;
         }
     }

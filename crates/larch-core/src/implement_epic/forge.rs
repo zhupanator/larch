@@ -391,6 +391,14 @@ pub fn for_review(mut comments: Vec<Comment>) -> (Vec<Comment>, usize) {
     (comments, left)
 }
 
+/// The line that says how many comments of `issue` [`for_review`] left out, if any.
+#[must_use]
+pub fn left_out_line(issue: &str, left: usize) -> Option<String> {
+    (left > 0).then(|| {
+        format!("internal {issue}: {left} comment(s) that only members can read aren't shown to the reviewers")
+    })
+}
+
 /// A PR's or MR's state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ChangeState {

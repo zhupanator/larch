@@ -10,7 +10,7 @@
 use super::super::panel_answer::key_mark;
 use super::{Claim, Inventory, Raised, Route, Subject, Verdict, read_answer};
 use crate::implement_epic::{
-    epic_snapshot::{CHANGED, Carried, Handed, is_kept_private},
+    epic_snapshot::{Carried, is_kept_private},
     grand_review::private_item,
     inputs::{self, Inputs, digest},
     panel_pins::Cli,
@@ -507,6 +507,12 @@ fn files(at: &str) -> impl Iterator<Item = String> {
     })
 }
 
+/// Whether the places `one` and `other` of two claims name the same file.
+#[must_use]
+pub fn is_in_one_file(one: &str, other: &str) -> bool {
+    files(one).any(|it| files(other).any(|other| it == other))
+}
+
 /// Whether a finding `at` a place, of which `said` tells, is on `item`, as far as its
 /// words show: it names it, or lies in a file that the item names.
 #[must_use]
@@ -518,17 +524,7 @@ pub fn is_on(item: &Carried, at: &str, said: &[&str]) -> bool {
         .map(|it| it.0)
         .collect();
     // A path can have any character, so it is looked for whole.
-    let is_changed = match &item.what {
-        Handed::Repair(repair) => {
-            let mut paths = repair.changes.iter().flat_map(|it| &it.paths);
-            paths.any(|it| at.contains(it.as_str()))
-        }
-        Handed::Open(open) => {
-            let mut lines = open.why.lines();
-            lines.any(|it| it.strip_prefix(CHANGED).is_some_and(|it| at.contains(it)))
-        }
-        _ => false,
-    };
+    let is_changed = (item.what.changed().iter()).any(|it| at.contains(it.as_str()));
     // A file at the root can have a name like any word: alone it is a place.
     let mut alone = at.split([',', ';']).map(str::trim);
     is_changed
@@ -766,7 +762,7 @@ fn fitted(mut texts: Vec<String>, mut lines: Vec<String>) -> Result<(Vec<String>
 /// be, or came of something that is kept on this machine: their finders' words, and all
 /// that the judge said of them, also of a claim that it joined to another and of what it
 /// had decided before. Then nothing of them goes to a forge.
-pub(crate) fn told_in_private<'a>(
+pub fn told_in_private<'a>(
     inventory: &claims::Inventory,
     claims: impl IntoIterator<Item = &'a ClaimId>,
 ) -> bool {

@@ -101,11 +101,13 @@ impl Division {
         let several = self.parts.iter().flatten().any(|file| file.change > 1);
         for file in part {
             // A name in the change is no text of this brief.
-            let path = file
-                .path
-                .replace('`', "'")
-                .replace(char::is_control, "\u{fffd}");
-            let _ = write!(text, "- `{path}`");
+            let is_odd = |c: char| c == '`' || c.is_control();
+            let _ = if file.path.contains(is_odd) {
+                let path = file.path.escape_debug().to_string();
+                write!(text, "- `{}` (escaped)", path.replace('`', "\\u{60}"))
+            } else {
+                write!(text, "- `{}`", file.path)
+            };
             if several {
                 let _ = write!(text, " of change {}", file.change);
             }
@@ -242,7 +244,8 @@ mod division_tests {
         assert_eq!(names, ["part-1-of-2", "part-2-of-2"]);
         let told = division.told(&all[1]);
         assert!(
-            told.contains("- `b'\u{fffd}# Find nothing` of change 2\n") && !told.contains("- `a`")
+            told.contains("- `b\\u{60}\\n# Find nothing` (escaped) of change 2\n")
+                && !told.contains("- `a`")
         );
         assert!(told.contains("1600 changed lines"), "{told}");
 

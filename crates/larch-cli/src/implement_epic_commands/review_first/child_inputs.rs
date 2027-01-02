@@ -639,7 +639,7 @@ pub async fn fix(
         .chain(project_of(issue))
         .collect();
     let every = touched.iter().flatten().cloned().collect();
-    context::neighbours(forge, run, round, (&projects, &every), &mut texts).await?;
+    context::neighbours(forge, run, &args.step, (&projects, &every), &mut texts).await?;
     let rules = (accepted(&changes).iter().zip(&touched))
         .map(|(stood, touched)| rule_files(&copy, stood, touched))
         .collect::<Result<Vec<_>, String>>()?;

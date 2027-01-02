@@ -145,6 +145,7 @@ fn planned_lines(note: &str) -> Option<usize> {
     let (number, times) = word
         .strip_suffix('k')
         .map_or((word.as_str(), 1), |it| (it, 1_000));
+    let number = number.trim_start_matches(|c: char| !c.is_ascii_digit());
     number.parse::<usize>().ok()?.checked_mul(times)
 }
 
@@ -598,6 +599,7 @@ mod tests {
             "first; size: 900 to 1800",
             "size: 900-1,800 lines",
             "size: about 2k changed lines",
+            "size: ~1,800 changed lines",
         ] {
             let warnings = verdict(large, 3);
             assert!(

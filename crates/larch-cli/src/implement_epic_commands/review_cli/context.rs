@@ -73,31 +73,21 @@ pub fn is_neighbour(name: &str) -> bool {
 /// The most neighbouring issues that a child's reviewers get.
 const NEIGHBOURS: usize = 3;
 
-/// Add to `files`, the texts of [`of_round`], what [`found`] finds the first time that it
-/// is called for the round `number` of `step`.
+/// Add to `files`, the texts of [`of_round`], what [`found`] finds for `step`.
 ///
 /// # Errors
-/// As [`found`], and a copy that can't be kept or read.
+/// As [`found`].
 pub async fn neighbours(
     forge: &dyn RunForge,
     run: &Run,
-    (step, number): (&str, u32),
+    step: &str,
     of: (&BTreeSet<&str>, &BTreeSet<String>),
     files: &mut Files,
 ) -> Result<(), String> {
     let list = (files.iter_mut()).find(|(name, _)| name == ISSUES);
     let (_, list) = list.ok_or("the texts of the round have no list of issues")?;
-    let path = run
-        .step_dir(step)?
-        .join(format!("neighbours-{number}.json"));
-    if !path.is_file() {
-        let named: Vec<String> = staged(list).collect();
-        let found = found(forge, run, step, of, &named).await?;
-        let text = serde_json::to_string(&found).map_err(|error| error.to_string())?;
-        locks::create(&path, &text)?;
-    }
-    let found: Vec<(String, String)> = serde_json::from_str(&read_file(&path)?)
-        .map_err(|error| format!("{}: {error}", path.display()))?;
+    let named: Vec<String> = staged(list).collect();
+    let found = found(forge, run, step, of, &named).await?;
     if !found.is_empty() && list == NO_ISSUE {
         list.clear();
     }
@@ -190,9 +180,14 @@ async fn says_interface(
         };
         let names = |it: &Said| {
             let mut words = it.text.split(|c: char| {
-                c.is_whitespace() || matches!(c, '`' | ',' | ';' | ':' | '(' | ')' | '[' | ']')
+                c.is_whitespace() || matches!(c, '`' | ',' | ';' | ':' | '(' | ')')
             });
-            words.any(|word| touched.contains(word.trim_end_matches('.')))
+            words.any(|word| {
+                let word = word.trim_end_matches('.');
+                // `[` and `]` are of a link, or of the name.
+                let link = word.strip_prefix('[').and_then(|it| it.strip_suffix(']'));
+                touched.contains(word) || link.is_some_and(|it| touched.contains(it))
+            })
         };
         if said(pr, &change.description).iter().any(names) {
             return true;

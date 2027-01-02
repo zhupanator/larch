@@ -8,8 +8,8 @@
 
 use super::epic_snapshot::items;
 
-/// What the heading of the list has in its name.
-const HEADING: &str = "lasting change";
+/// The heading of the list.
+const HEADING: &str = "lasting changes";
 
 /// A test that the list names.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -53,18 +53,21 @@ fn parts(item: &str) -> (String, &str) {
 /// itself, both between backticks.
 pub fn listed(description: &str) -> Result<Listed, String> {
     let mut listed = Listed::default();
-    for (_, item) in items(description, |name| name.contains(HEADING)) {
+    for (_, item) in items(description, |name| name.trim_end_matches(':') == HEADING) {
         let (word, rest) = parts(&item);
-        if word == "record" {
-            listed.records += 1;
-            continue;
-        }
-        let mut quoted = rest.split('`').skip(1).step_by(2).map(str::trim);
+        // One without its closing mark is the last piece, and no name.
+        let pieces: Vec<&str> = rest.split('`').collect();
+        let named = pieces.iter().take(pieces.len() - 1).skip(1).step_by(2);
+        let mut named = named.map(|it| it.trim());
         let mut next = || {
-            quoted
+            named
                 .next()
                 .filter(|it| !it.is_empty() && !it.ends_with("::"))
         };
+        if word == "record" && next().is_some() {
+            listed.records += 1;
+            continue;
+        }
         let (true, Some(path), Some(name)) = (word == "test", next(), next()) else {
             return Err(format!(
                 "the list of lasting changes has an item that is neither - test `<file>`: `<its name>`: <the failure> nor - record `<what>`: <who writes and reads it>: {}",
@@ -86,12 +89,16 @@ impl Named {
     pub fn is_in(&self, text: &str) -> bool {
         let name = self.name.rsplit("::").next().unwrap_or(&self.name);
         let is_of_name = |c: char| c.is_alphanumeric() || c == '_';
-        let is_comment = |line: &&str| {
-            let line = line.trim_start();
-            let marked = ["//", "#", "*", "/*"].iter().any(|it| line.starts_with(it));
-            marked && !line.starts_with("#[")
+        // How much of a line is before a comment.
+        let code = |line: &str| {
+            let text = line.trim_start();
+            if text.starts_with('*') || text.starts_with('#') && !text.starts_with("#[") {
+                return 0;
+            }
+            let ends = ["//", "/*", " # "].iter().filter_map(|it| line.find(it));
+            ends.min().unwrap_or(line.len())
         };
-        text.lines().filter(|it| !is_comment(it)).any(|line| {
+        text.lines().map(|line| &line[..code(line)]).any(|line| {
             line.match_indices(name).any(|(at, _)| {
                 !line[..at].ends_with(is_of_name)
                     && !line[at + name.len()..].starts_with(is_of_name)
@@ -124,7 +131,13 @@ mod lasting_changes_tests {
             ));
             assert_eq!(list.map(|it| it.tests.len()), Ok(1), "{item}");
         }
+        assert!(!list.tests[0].is_in("fn another() {} // cut_between_note_and_push"));
+        // Another section on them is no list.
+        let other = "## Why no lasting changes are needed\n\n- Nothing outlives the process.\n";
+        assert_eq!(listed(other), Ok(Listed::default()));
         for item in [
+            "record",
+            "test `a.rs`: `unclosed",
             "test of everything",
             "test `a.rs`: `tests::`: it fails",
             "the login",

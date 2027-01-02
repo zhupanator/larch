@@ -1296,14 +1296,8 @@ pub mod child_review_tests {
         assert!(has(&child.first(), &format!("blocked {pr}: `review-2/")));
     }
 
-    /// The same push repaired two findings in the description, and the check refuses one of
-    /// them. Its line can go, and the next check is told what went with the other's repair.
-    #[test]
-    fn a_description_of_two_repairs_can_be_changed_for_one() {
-        const NAMED: &str = "Departs from G-1: there is one login.";
-        const WRONG: &str = "It keeps one login.";
-        const OTHER: &str = "R1-B002";
-        let (child, pr) = Child::begun();
+    /// Two findings of one reviewer, which both voices hold to be repaired.
+    fn two_found(child: &Child) {
         let first = FINDING.replace("\nread: src/auth.rs\nfindings: 1", "");
         let second = FINDING
             .replace("### 1. The login is dropped", "### 2. The text is wrong")
@@ -1313,6 +1307,17 @@ pub mod child_review_tests {
         child.finds_nothing("sonnet", &head);
         child.both_say(&format!("{REPAIR}\n{}", REPAIR.replace("B001", "B002")));
         assert_eq!(child.job().code, 0);
+    }
+
+    /// The same push repaired two findings in the description, and the check refuses one of
+    /// them. Its line can go, and the next check is told what went with the other's repair.
+    #[test]
+    fn a_description_of_two_repairs_can_be_changed_for_one() {
+        const NAMED: &str = "Departs from G-1: there is one login.";
+        const WRONG: &str = "It keeps one login.";
+        const OTHER: &str = "R1-B002";
+        let (child, pr) = Child::begun();
+        two_found(&child);
         let asks = request(&child.first());
         child.reword(&pr, &format!("{TEXT}\n{NAMED}\n{WRONG}\n"));
         let head = says_so(&child, &pr);
@@ -1347,6 +1352,47 @@ pub mod child_review_tests {
             apart.lines.len() == 1 && !record.contains(NAMED),
             "{record}"
         );
+    }
+
+    /// The last repair, which nobody reads, changes its own line alone. What it shares the
+    /// text with stays until the PR lands. A line that looks like a secret stops no post.
+    #[test]
+    fn a_last_repair_of_the_description_leaves_the_others() {
+        const NAMED: &str = "Departs from G-1: see task-background-processing-notes.md.";
+        const OTHER: &str = "R1-B002";
+        let (child, pr) = Child::begun();
+        two_found(&child);
+        let mut asks = request(&child.first());
+        for (round, text) in [(1, "Not yet."), (2, NAMED), (3, NAMED)] {
+            let wrong = if round == 3 {
+                ""
+            } else {
+                "It keeps one login.\n"
+            };
+            child.reword(&pr, &format!("{TEXT}\n{text}\n{wrong}"));
+            let head = says_so(&child, &pr);
+            let tree = (head.clone(), "one".to_owned());
+            child.looped.world.forge.state().trees.extend([tree]);
+            let other = repaired(OTHER, &head);
+            if round == 3 {
+                agreed(&child.answers(&asks.id, &other).expect("taken"), 3);
+                break;
+            }
+            let both = repaired(ITEM, &head) + &other;
+            child.answers(&asks.id, &both).expect("taken");
+            let done = if round == 2 { "done" } else { "not done" };
+            child.says(
+                "codex",
+                &format!("heads: {head}\n## {ITEM}. {done}: it is\n## {OTHER}. not done: it is wrong\nnew: 0"),
+            );
+            let job = child.job();
+            assert_eq!(job.code, 0, "{:?}", job.lines);
+            asks = request(&child.first());
+        }
+        child.reword(&pr, TEXT);
+        assert!(has(&child.first(), &format!("blocked {pr}: its title")));
+        child.reword(&pr, &format!("{TEXT}\n{NAMED}\nMore.\n"));
+        agreed(&child.first(), 3);
     }
 
     /// The review goes to another machine between the repair of the description and its

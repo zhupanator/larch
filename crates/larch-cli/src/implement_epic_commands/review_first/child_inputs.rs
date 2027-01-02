@@ -1123,17 +1123,21 @@ pub fn unsaid(
     if last.round < 2 {
         return Ok(None);
     }
-    let dir = folder(step_dir, last.round - 1);
+    // After the last round the text is kept once more, with the first repair.
+    let after = folder(step_dir, last.round);
+    let (dir, pushes) = if last.round == ROUNDS && text(&after.join(DESCRIBED))?.is_some() {
+        (after, pushes.get(1..).unwrap_or_default())
+    } else {
+        (folder(step_dir, last.round - 1), pushes)
+    };
     let read: BTreeMap<String, Described> = by_name(&dir.join(DESCRIBED))?;
     for (pr, now) in now {
         let Some(read) = read.get(*pr) else {
             return Ok(Some(format!(
-                "{pr}: `review-{}/{DESCRIBED}` of the step's directory doesn't have what round {} read of its description",
-                last.round - 1,
-                last.round
+                "{pr}: `{}/{DESCRIBED}` of the step's directory doesn't have what was read of its description",
+                dir.file_name().unwrap_or_default().display()
             )));
         };
-        // A last repair is read by nobody, and can change what it shares with another.
         for it in read.stays().iter().filter(|it| !it.anew(pushes).0) {
             if let Some(why) = lost(pr, it, (&dir, now))? {
                 return Ok(Some(why));

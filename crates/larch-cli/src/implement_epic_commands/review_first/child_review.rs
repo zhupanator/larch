@@ -34,6 +34,7 @@ use crate::{
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
     implement_epic::{cost::prices::PriceTable, forge::ChangeState, utc_now},
+    redact_issue_text_outbound,
     review_engine::{
         call::{CallId, Duty},
         claims::{Inventory, Sorting},
@@ -44,7 +45,7 @@ use larch_core::{
         panel::{Level, Reviewer, Right},
         record::{RecordRef, write},
         repairs::{Answer, Repairs, asked},
-        rounds::{Next, Round as Records},
+        rounds::{Next, ROUNDS, Round as Records},
         searching::{collect, staged},
         settling::Material as Settling,
         subject::{Assignment, Commit, Digest, Party, Place, Revision},
@@ -183,6 +184,7 @@ impl Round<'_> {
                         stand: Stand::Asks,
                     });
                 }
+                Next::Agree { round } if self.kept_last(&child, inputs, round)? => None,
                 Next::Agree { round } => Some(self.agreed(&child, inputs, round, hands)?),
             };
             if let Some(stand) = went {
@@ -257,6 +259,21 @@ impl Round<'_> {
             }
         }
         Ok(files)
+    }
+
+    /// Keep what the PRs say of themselves after a repair that nobody reads any more, as
+    /// for a check: what other repairs have there stays. False where nothing is new.
+    fn kept_last(&self, child: &Child, inputs: &Inputs, round: u8) -> Result<bool, String> {
+        let pushed = child
+            .rounds()
+            .last()
+            .is_some_and(|it| !it.repairs.is_empty());
+        let file = folder(&self.dir, round).join(DESCRIBED);
+        if round != ROUNDS || !pushed || text(&file)?.is_some() {
+            return Ok(false);
+        }
+        self.described(child, inputs, (round + 1, true))?;
+        Ok(true)
     }
 
     /// The title and description of each PR as they stood when the check of round
@@ -790,7 +807,11 @@ fn staying(
         .collect();
     if !of.is_empty() && !words.is_empty() {
         let mut all = inputs.fixed.changes.iter();
-        let in_one = all.all(|it| it.project == change.project);
+        // What looks like a secret keeps a record from being posted.
+        let in_one = all.all(|it| it.project == change.project)
+            && words
+                .iter()
+                .all(|it| redact_issue_text_outbound(it).is_ok_and(|said| said == *it));
         stays.push(Stays::new(of, words, in_one));
     }
     Ok(stays)

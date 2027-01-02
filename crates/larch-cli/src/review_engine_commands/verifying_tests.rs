@@ -619,14 +619,22 @@ pub mod review_engine_verifying_tests {
         // whose name could be that of two.
         let both = ["a~app@main/src/a.rs", "a~lib@main/src/b.rs"];
         let [long, short] = ["a~app@main/docs/In, Out.md", "a~app@main/docs/In"];
-        let other = "a~app@main/src/z.rs";
+        let [other, lone] = ["a~app@main/src/z.rs", "a~app@main/src/y.rs"];
         for (places, changed, expected) in [
             (format!("{}:1, `{}:2-3`", both[0], both[1]), both, &[][..]),
             (format!("{}:1, `{}:2-3`", both[1], both[0]), both, &[]),
             (format!("{long}:12"), [long, short], &[]),
             (format!("{long}:12"), [long, other], &[app.clone()]),
             (format!("{short}:12"), [long, short], &[lib.clone()]),
+            (format!("`{long}`:12"), [long, short], &[]),
+            (format!("`{long}`:12"), [long, other], &[app.clone()]),
             (format!("b{long}:12"), [long, other], &[]),
+            (
+                format!("{other}:1,  `{long}:12`"),
+                [long, lone],
+                &[app.clone()],
+            ),
+            (format!("{short}.md:12"), [short, other], &[]),
             (format!("{other}:1, {long}:12"), [long, short], &[]),
         ] {
             let found = Confirmed {

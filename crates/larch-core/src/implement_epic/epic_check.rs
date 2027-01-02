@@ -16,7 +16,7 @@ use super::{
 };
 use crate::review_engine::{
     checked::{Checked, Verdict},
-    claims::{Claim, Inventory, files_maybe},
+    claims::{Claim, Inventory},
     discussion::{Earlier, Sources},
     left::Cause,
     localizing::{defects, title},
@@ -288,6 +288,24 @@ pub(super) fn left_harms(left: &[Carried], verdicts: &[Verdict]) -> Result<Vec<H
     Ok(all)
 }
 
+/// Whether one of the places `at` of a claim can be in the file `path`. They are parted by
+/// `, `, which a file's name can have too, so a text can mean more than one file.
+fn is_place(at: &str, path: &str) -> bool {
+    let begins = |before: &str| {
+        let before = before.trim_end();
+        before.is_empty() || before.ends_with([',', '`'])
+    };
+    let ends = |rest: &str| {
+        let is_line = |it: &str| it.starts_with(|it: char| it.is_ascii_digit());
+        rest.trim().is_empty()
+            || rest.starts_with(", ")
+            || rest.starts_with('`')
+            || rest.strip_prefix(':').is_some_and(is_line)
+    };
+    let mut found = at.match_indices(path);
+    found.any(|(from, _)| begins(&at[..from]) && ends(&at[from + path.len()..]))
+}
+
 impl Subject {
     /// Whether it has something that is kept on this machine: a step, a repair, or what
     /// the review of one left.
@@ -302,9 +320,9 @@ impl Subject {
     /// one that changed a file where it lies.
     #[must_use]
     pub fn late_harm(&self, found: Confirmed) -> Harm {
-        let files: BTreeSet<String> = found.at.iter().flat_map(|it| files_maybe(it)).collect();
+        let lies_in = |path: &TreePath| found.at.iter().any(|at| is_place(at, path.as_str()));
         let all = self.paths.iter();
-        let mut of = all.filter(|(_, paths)| paths.iter().any(|it| files.contains(it.as_str())));
+        let mut of = all.filter(|(_, paths)| paths.iter().any(lies_in));
         let prs = match (of.next(), of.next()) {
             (Some((pr, _)), None) if !found.older => vec![pr.clone()],
             _ => Vec::new(),

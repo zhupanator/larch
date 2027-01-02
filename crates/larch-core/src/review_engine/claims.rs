@@ -247,24 +247,13 @@ pub(super) fn failure(text: &str) -> String {
 /// The files that `claim` lies in, whole and without their lines, or its
 /// requirement.
 fn files(claim: &Claim) -> BTreeSet<&str> {
-    claim.at.split(", ").map(file_of).collect()
-}
-
-/// The file of the one place `at`, as a claim names it.
-pub(crate) fn file_of(at: &str) -> &str {
-    let at = at.trim().trim_matches('`');
-    let is_line = |it: &str| it.starts_with(|it: char| it.is_ascii_digit());
-    let parts = at.rsplit_once(':').filter(|(_, line)| is_line(line));
-    parts.map_or(at, |(file, _)| file)
-}
-
-/// Each file that the places `at` of a claim can mean: a name can have the separator of
-/// places itself.
-pub(crate) fn files_maybe(at: &str) -> BTreeSet<String> {
-    let parts: Vec<&str> = at.split(", ").collect();
-    let runs = (0..parts.len()).flat_map(|from| (from..parts.len()).map(move |to| (from, to)));
-    runs.map(|(from, to)| file_of(&parts[from..=to].join(", ")).to_owned())
-        .collect()
+    fn file(at: &str) -> &str {
+        let at = at.trim().trim_matches('`');
+        let is_line = |it: &str| it.starts_with(|it: char| it.is_ascii_digit());
+        let parts = at.rsplit_once(':').filter(|(_, line)| is_line(line));
+        parts.map_or(at, |(file, _)| file)
+    }
+    claim.at.split(", ").map(file).collect()
 }
 
 /// Claims of one defect.

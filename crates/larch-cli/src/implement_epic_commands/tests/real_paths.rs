@@ -18,9 +18,21 @@ mod real_paths_tests {
         forge::ForgeKind,
         table::{StateTable, Step, StepKind},
     };
-    use std::{fs, os::unix::fs::symlink, path::Path};
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt as _, symlink},
+        path::Path,
+    };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+
+    /// Nobody but the user can look into `dir` or what it lies in.
+    fn assert_own(dir: &Path) {
+        for one in [dir, dir.parent().expect("parent")] {
+            let mode = fs::metadata(one).expect("exists").permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{}", one.display());
+        }
+    }
 
     /// Neither `path` nor any of its ancestors is a symlink.
     fn assert_real(path: &Path) {
@@ -46,6 +58,8 @@ mod real_paths_tests {
             fs::create_dir_all(&real).expect("real");
             let link = world.scratch().join("link");
             symlink(&real, &link).expect("link");
+            // An earlier larch made it, and everybody may look into it.
+            fs::create_dir_all(real.join("scratch/implement-epic")).expect("folder");
             world.claude_session("0b6fd1c2");
             let printed = lines(start_run(&StartRunArgs {
                 scratch: link.join("scratch"),
@@ -64,6 +78,7 @@ mod real_paths_tests {
             let run = Path::new(run);
             assert!(run.starts_with(&real), "{kind:?}: {}", run.display());
             assert_real(run);
+            assert_own(run);
         }
     }
 
@@ -128,6 +143,7 @@ mod real_paths_tests {
             let dir = Path::new(dir);
             assert!(dir.starts_with(&real), "{kind:?}: {}", dir.display());
             assert_real(dir);
+            assert_own(dir);
         }
     }
 

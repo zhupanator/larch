@@ -44,8 +44,8 @@ mod late_search_tests {
         let (child, pr, asked) = graded("moderate");
         let read = git(&child.own, &["rev-parse", "origin/main"]);
         let source = child.own.with_file_name("source");
-        let long = "fn other() {}\n".repeat(1_600);
-        write(&source, "src/other.rs", &long);
+        let many = "fn other() {}\n".repeat(1_600);
+        write(&source, "src/other.rs", &many);
         write(&source, "src/guard.rs", "fn guard() {}\n");
         commit(&source, "Something else");
         let served = child.own.with_file_name("served.git").display().to_string();
@@ -63,7 +63,7 @@ mod late_search_tests {
             &child.own,
             &["merge", "-q", "-m", "Merge main", "origin/main"],
         );
-        let edited = long.replacen("other", "another", 1);
+        let edited = many.replacen("other", "another", 1);
         write(&child.own, "src/other.rs", &edited);
         // The file is then as the first round read it, and the target's guard is gone.
         fs::remove_file(child.own.join("src/guard.rs")).expect("the guard");

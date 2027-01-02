@@ -2,12 +2,13 @@
 //! hand-back, computed from the round's records and never told by an agent.
 
 use super::{
-    epic_snapshot::map::Map,
+    epic_snapshot::{Carried, Handed, map::Map},
     grand_review::{Findings, New, Reference, new_defects},
 };
 use crate::review_engine::{
     claims::{Coverage, Examined, Inventory, Proposal},
     ledger::Status,
+    left::Gap,
     localizing::{defects, of_an_epic},
     record::{Record, RecordRef, write},
     settled::Settlement,
@@ -105,6 +106,33 @@ pub fn unseen<'a>(inventory: &'a Inventory, generic: &[Party]) -> Vec<(&'a Oblig
         Some((what, missed.join("; ")))
     });
     open.collect()
+}
+
+/// What nobody has examined by the end of the last search, whose claims are `inventory`:
+/// what it left [`unseen`], and what an earlier search left so and this one had on no list.
+///
+/// `carried` is what this search was handed, and `before` what the one before it was. An
+/// item is in both only when nobody could examine it then.
+#[must_use]
+pub fn still_unseen(
+    inventory: &Inventory,
+    generic: &[Party],
+    (carried, before): (&[Carried], &[Carried]),
+) -> Vec<(Obligation, String)> {
+    let all = unseen(inventory, generic).into_iter();
+    let mut all: Vec<_> = all.map(|(what, why)| (what.clone(), why)).collect();
+    for item in carried {
+        let of_a_search =
+            item.step.is_none() && matches!(&item.what, Handed::Gap(Gap { what: Some(_), .. }));
+        let what = Obligation::Carried(item.id.clone());
+        if (of_a_search || before.iter().any(|it| it.id == item.id))
+            && !inventory.coverage.iter().any(|it| it.what == what)
+        {
+            let why = "nobody could examine it before, and it was on no list of the last search";
+            all.push((what, why.to_owned()));
+        }
+    }
+    all
 }
 
 /// `inventory` with a claim for each obligation that `map` calls a gap: the driver
@@ -239,5 +267,73 @@ impl Record for GrandResult {
             "an obligation that was not examined",
             self.unseen.iter().chain(&self.unlisted),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::review_engine::{
+        claims::Sorting,
+        subject::{ItemId, Unit},
+    };
+
+    /// #10751: what one search couldn't examine stays open by name in the next one, unless
+    /// somebody examines it there. What an earlier review alone handed on, and what is on no
+    /// list, is no gap.
+    #[test]
+    fn what_was_unseen_stays_open_until_it_is_examined() {
+        let gap = |what| {
+            Handed::Gap(Gap {
+                reviewer: Party::new("epic-generic").expect("party"),
+                assignment: Assignment::new("whole").expect("name"),
+                what,
+                why: "no file shows it".to_owned(),
+            })
+        };
+        let item = |id: &str, step: Option<&str>, what| Carried {
+            id: ItemId::new(id).expect("id"),
+            step: step.map(str::to_owned),
+            prs: Vec::new(),
+            what,
+            demands: None,
+        };
+        let named = || Handed::Named("unread:q1".to_owned());
+        let of_a_requirement = gap(Some(Obligation::Requirement("r1".to_owned())));
+        let before = [
+            item("s1.q1", Some("s1"), named()),
+            item("s1.q2", Some("s1"), named()),
+        ];
+        let carried = [
+            item("s1.q1", Some("s1"), named()),
+            item("s1.q2", Some("s1"), named()),
+            item("cycle-1.gap", None, of_a_requirement),
+            item("s2.q1", Some("s2"), named()),
+            item("s2.gap", Some("s2"), gap(None)),
+        ];
+        let inventory = Inventory {
+            place: Place {
+                subject: "a/app#1".to_owned(),
+                unit: Unit::Epic { cycle: 2 },
+                round: 1,
+            },
+            revisions: Vec::new(),
+            answered: Vec::new(),
+            coverage: vec![Coverage {
+                what: Obligation::Carried(carried[1].id.clone()),
+                reviewer: Party::new("epic-generic").expect("party"),
+                assignment: Assignment::new("area-1").expect("name"),
+                result: Examined::Yes {
+                    evidence: Vec::new(),
+                },
+            }],
+            claims: Vec::new(),
+            known: Vec::new(),
+            sorting: Sorting::Pending,
+        };
+        let open = still_unseen(&inventory, &[], (&carried, &before));
+        let open: Vec<_> = open.into_iter().map(|it| it.0).collect();
+        let expected = [&carried[0], &carried[2]].map(|it| Obligation::Carried(it.id.clone()));
+        assert_eq!(open, expected);
     }
 }

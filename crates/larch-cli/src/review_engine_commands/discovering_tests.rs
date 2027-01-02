@@ -382,7 +382,7 @@ mod review_engine_discovering_tests {
             let generic = call.reviewer == party("epic-generic");
             assert_eq!(brief.contains("## All rules"), generic, "{call}");
             assert_eq!(brief.contains("## Your focus"), !generic, "{call}");
-            assert!(brief.contains("two owners"), "{call}");
+            assert_eq!(brief.contains("two owners"), generic, "{call}");
             // The later edit goes to those who read its file, as somebody else's.
             let later = format!("epic/changes/later-{}.patch", "e".repeat(40));
             let reads = !generic || call.assignment == assignment("area-2");

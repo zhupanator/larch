@@ -12,7 +12,7 @@ use super::{
     brief::section,
     epic_snapshot::{
         Handed, Snapshot, TreePath,
-        map::{AREAS, Area, Interface, Map},
+        map::{AREAS, Area, Interface, Map, Requirement},
     },
 };
 use crate::review_engine::{
@@ -173,10 +173,21 @@ fn by_child(snapshot: &Snapshot) -> BTreeMap<&TreePath, BTreeSet<&str>> {
     all
 }
 
+/// Whether one child alone answers for the requirement `one`: its own text demands it, or
+/// it is the only child that has to do with it. Its review had all of it.
+fn is_owned(one: &Requirement, snapshot: &Snapshot) -> bool {
+    let demands = |child: &str| {
+        let mut own = one.sources.iter().filter_map(|it| it.strip_prefix(child));
+        own.any(|rest| rest.starts_with(':'))
+    };
+    let all = one.children.iter().chain(one.said.all());
+    all.collect::<BTreeSet<_>>().len() == 1 || snapshot.children().any(|it| demands(&it.name))
+}
+
 /// What the generic reviewer examines one by one in each area of `map`, and how many
 /// more there are. It is what no review of a child can see: what those reviews handed on,
-/// the interfaces between children, and the requirements that no child owns. What lies
-/// in two areas is on the list of the first.
+/// the interfaces between children, and the requirements that no single child owns. What
+/// lies in two areas is on one list: that of the first that has room for it.
 fn lists(map: &Map, snapshot: &Snapshot) -> Vec<(Vec<Obligation>, usize)> {
     let by_child = by_child(snapshot);
     // More than one child changed who produces or consumes it.
@@ -186,10 +197,10 @@ fn lists(map: &Map, snapshot: &Snapshot) -> Vec<(Vec<Obligation>, usize)> {
         let children = paths.filter_map(|it| by_child.get(it)).flatten();
         children.collect::<BTreeSet<_>>().len() > 1
     };
-    let unowned = |id: &String| {
-        let mut all = map.requirements.iter();
-        all.any(|it| it.id == *id && it.children.is_empty() && it.said.all().is_empty())
-    };
+    let unowned: BTreeSet<&String> = (map.requirements.iter())
+        .filter(|it| !is_owned(it, snapshot))
+        .map(|it| &it.id)
+        .collect();
     let mut taken = BTreeSet::new();
     let of = |area: &Area| {
         let mut carried: Vec<&ItemId> = area.carried.iter().collect();
@@ -198,15 +209,16 @@ fn lists(map: &Map, snapshot: &Snapshot) -> Vec<(Vec<Obligation>, usize)> {
             (carried.into_iter()).partition(|it| urgency(snapshot, it) < 3);
         let of = |it: &ItemId| Obligation::Carried(it.clone());
         let interfaces = area.interfaces.iter().filter(|it| between(it)).cloned();
-        let requirements = area.obligations.iter().filter(|it| unowned(it)).cloned();
+        let requirements = area.obligations.iter().filter(|it| unowned.contains(it));
         let mut owes: Vec<Obligation> = (first.into_iter().map(of))
             .chain(interfaces.map(Obligation::Interface))
-            .chain(requirements.map(Obligation::Requirement))
+            .chain(requirements.cloned().map(Obligation::Requirement))
             .chain(last.into_iter().map(of))
-            .filter(|it| taken.insert(it.clone()))
+            .filter(|it| !taken.contains(it))
             .collect();
         let left_out = owes.len().saturating_sub(LISTED);
         owes.truncate(LISTED);
+        taken.extend(owes.iter().cloned());
         (owes, left_out)
     };
     map.areas.iter().map(of).collect()
@@ -469,6 +481,13 @@ impl Assigned {
     /// # Errors
     /// The brief lacks a section (a test proves it doesn't).
     pub fn scope(&self, files: &str, later: bool) -> Result<String, String> {
+        let focused = is_specialist(&self.reviewer);
+        let is_first = self.part.kind == Kind::Areas;
+        let selection = if focused {
+            "A specialist's selection"
+        } else {
+            "A selection"
+        };
         let own = match self.part.kind {
             Kind::Areas => "Your areas",
             Kind::Again => "Only what was left out",
@@ -478,8 +497,8 @@ impl Assigned {
         for (due, heading) in [
             (later, "A later round"),
             (!self.part.owes.is_empty(), "What you have to examine"),
-            (self.part.left_out > 0, "A selection"),
-            (self.part.kind == Kind::Areas, "After the list"),
+            (self.part.left_out > 0, selection),
+            (is_first && !focused, "After the list"),
         ] {
             if due {
                 let _ = write!(text, "\n\n{}", section(SCOPE, heading)?);
@@ -650,8 +669,8 @@ mod tests {
     use super::*;
     use crate::{
         implement_epic::epic_snapshot::{
-            Carried, Change, Collected, Gathered, Touched,
-            map::{self, Area, By, Requirement},
+            Carried, Change, Child, Collected, Gathered, Touched,
+            map::{self, Area, By},
         },
         review_engine::{
             call::Duty,
@@ -710,6 +729,16 @@ mod tests {
                     assert_eq!(numbered, !one.part.owes.is_empty());
                 }
             }
+        }
+        // A specialist keeps to its focus, over all areas (#10748).
+        let mut one = assigned(Kind::Areas, Vec::new());
+        one.part.left_out = 1;
+        let generic = one.scope("The files.", false).expect("scope");
+        one.reviewer = Party::new("epic-tests").expect("party");
+        let focused = one.scope("The files.", false).expect("scope");
+        for (words, is_generic) in [("two implementations", true), ("by your focus over", false)] {
+            assert_eq!(generic.contains(words), is_generic, "{generic}");
+            assert_eq!(focused.contains(words), !is_generic, "{focused}");
         }
     }
 
@@ -880,7 +909,7 @@ mod tests {
         .expect("assignments")
     }
 
-    fn of<'a>(wave: &'a [Assigned], reviewer: &str) -> Vec<&'a Assigned> {
+    fn of_role<'a>(wave: &'a [Assigned], reviewer: &str) -> Vec<&'a Assigned> {
         let all = wave.iter();
         all.filter(|it| it.reviewer.as_str() == reviewer).collect()
     }
@@ -903,13 +932,13 @@ mod tests {
             let plan = given_out(&map, lines);
             let wave = &plan.waves[0];
             for role in ROLES.iter().filter(|it| it.specialty.is_some()) {
-                let own = of(wave, role.id);
+                let own = of_role(wave, role.id);
                 assert_eq!(own.len(), 1, "{}", role.id);
                 assert_eq!(own[0].part.areas.len(), count);
                 assert_eq!(own[0].part.paths.len(), sizes[0]);
                 assert!(own[0].part.owes.len() <= LISTED);
             }
-            let own = of(wave, "epic-generic");
+            let own = of_role(wave, "epic-generic");
             assert_eq!([own.len(), wave.len()], [count, count + 5]);
             assert!(own.iter().all(|it| it.part.owes.len() <= LISTED));
             let listed: Vec<_> = own.iter().flat_map(|it| &it.part.owes).collect();
@@ -942,7 +971,7 @@ mod tests {
             _ => named(number),
         };
         let wave = first(&map, &epic(&map, 1, handed)).waves.remove(0);
-        let own = &of(&wave, "epic-generic")[0].part;
+        let own = &of_role(&wave, "epic-generic")[0].part;
         let interface = |it: &usize| {
             // Path `number` is of child `number % 2`.
             let [producer, consumer] = [it % 9, (it * 5 + 1) % 9];
@@ -964,10 +993,62 @@ mod tests {
         assert_eq!(own.left_out, 0);
         // A longer list says that it is a selection.
         let wave = given_out(&large(1, [9, 300, 0, 0]), 1).waves.remove(0);
-        let own = of(&wave, "epic-generic")[0];
+        let own = of_role(&wave, "epic-generic")[0];
         assert_eq!([own.part.owes.len(), own.part.left_out], [LISTED, 90]);
         let told = own.scope("The files.", false).expect("scope");
         assert!(told.contains("a selection"), "{told}");
+    }
+
+    /// #10751: a requirement that several children share is no single child's, and one that
+    /// a child's own text demands is that child's, whoever changed its code.
+    #[test]
+    fn a_requirement_is_listed_unless_one_child_owns_it() {
+        let mut map = large(1, [9, 4, 0, 0]);
+        let of = |children: &[&str], source: &str| {
+            let children: Vec<String> = children.iter().map(|it| (*it).to_owned()).collect();
+            (children, vec![source.to_owned()])
+        };
+        let all = [
+            of(&["a/app#2", "a/app#3"], "a/app#1:body:4"),
+            of(&["a/app#2"], "a/app#1:body:5"),
+            of(&["a/app#2", "a/app#3"], "a/app#2:body:1"),
+            of(&[], "a/app#1:body:6"),
+        ];
+        for (row, (children, sources)) in map.requirements.iter_mut().zip(all) {
+            (row.children, row.sources) = (children, sources);
+        }
+        let mut snapshot = epic(&map, 1, named);
+        snapshot.gathered.children = ["a/app#2", "a/app#3"]
+            .map(|name| Child {
+                name: name.to_owned(),
+                steps: Vec::new(),
+            })
+            .into();
+        let wave = first(&map, &snapshot).waves.remove(0);
+        let own = &of_role(&wave, "epic-generic")[0].part.owes;
+        let expected = ["r0", "r3"].map(|it| Obligation::Requirement(it.to_owned()));
+        assert_eq!(*own, expected);
+    }
+
+    /// #10751: what one area's list has no room for goes to the next area that it lies in.
+    #[test]
+    fn what_is_cut_from_one_list_is_on_the_next() {
+        let mut map = large(2, [9, 0, 0, 0]);
+        map = Map {
+            requirements: large(2, [9, 70, 0, 0]).requirements,
+            ..map
+        };
+        for row in &mut map.requirements {
+            row.children.clear();
+        }
+        let ids = map.requirements.iter().map(|it| it.id.clone());
+        map.areas[0].obligations = ids.collect();
+        map.areas[1].obligations = vec!["r5".to_owned(), "r69".to_owned()];
+        let wave = given_out(&map, 1).waves.remove(0);
+        let own = of_role(&wave, "epic-generic");
+        assert_eq!([own[0].part.owes.len(), own[0].part.left_out], [LISTED, 10]);
+        let last = Obligation::Requirement("r69".to_owned());
+        assert_eq!(own[1].part.owes, [last]);
     }
 
     /// #10748: what a specialist examines one by one: first its carried items, then what
@@ -981,7 +1062,7 @@ mod tests {
             it.part.owes.iter().filter(carried).count()
         };
         for (reviewer, all) in [("epic-data", 768 + 30), ("epic-requirements", 2_824 + 30)] {
-            let own = of(&wave, reviewer)[0];
+            let own = of_role(&wave, reviewer)[0];
             assert_eq!([own.part.owes.len(), count(own)], [60, 30]);
             assert!(
                 own.part.owes[..30]
@@ -1000,7 +1081,7 @@ mod tests {
             let told = own.scope("The files.", false).expect("scope");
             assert!(told.contains("a selection"), "{told}");
         }
-        let own = of(&wave, "epic-state")[0];
+        let own = of_role(&wave, "epic-state")[0];
         assert_eq!([own.part.owes.len(), own.part.left_out], [30, 0]);
         let told = own.scope("The files.", false).expect("scope");
         assert!(!told.contains("a selection"), "{told}");

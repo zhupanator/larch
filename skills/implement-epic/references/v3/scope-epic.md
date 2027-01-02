@@ -18,11 +18,11 @@ The patches of the landed changes are in `epic/changes/`. They show what changed
 
 ## Your areas
 
-You have these areas of the epic. `assigned.md` lists what the epic changed in them, and what to examine first. Follow a call or a format out of them wherever it leads, also into another area: nobody else has what lies between two.
+You have these areas of the epic. `assigned.md` lists what the epic changed in them. Follow a call or a format out of them wherever it leads.
 
 ## After the list
 
-When you have examined what `assigned.md` numbers, go on with the paths where an effect is severe: where work can be lost, something unreviewed or wrong merged, something private published, or a run stopped for good. Follow such a path through the code of every child that it crosses. Beside that, answer these with findings:
+No other conversation has what lies between your area and the next, so look there too. When you have examined what `assigned.md` numbers, go on with the paths where an effect is severe: where work can be lost, something unreviewed or wrong merged, something private published, or a run stopped for good. Follow such a path through the code of every child that it crosses. Beside that, answer these with findings:
 
 - Does the epic do as a whole what it set out to do?
 - Does something now have two owners, or two implementations?
@@ -55,4 +55,8 @@ A number without its evidence counts as not examined.
 
 ## A selection
 
-What `assigned.md` numbers is a selection, the most important first. More of the epic belongs to your part, and nobody is assigned the rest. So the list is no limit to your search.
+What `assigned.md` numbers is a selection, the most important first. More of the epic belongs to your area. So the list is no limit to your search.
+
+## A specialist's selection
+
+What `assigned.md` numbers is a selection. The epic has more that belongs to your focus. So the list is no limit to your search: search by your focus over all areas, also in what isn't listed.

@@ -78,8 +78,9 @@ pub fn rounds(step_dir: &Path) -> Result<Vec<(PathBuf, Fixed)>, String> {
     Ok(all)
 }
 
-/// The issues beside its own that the reviewers of the step in `step_dir` were given in
-/// any round. `None` where the text that lists them isn't here as a round was given it.
+/// The issues that the reviewers of the step in `step_dir` were given in any round, its
+/// own as it was then among them. `None` where the text that lists them isn't here as a
+/// round was given it, or doesn't name its own.
 ///
 /// # Errors
 /// What can't be read.
@@ -95,7 +96,10 @@ pub fn given(step_dir: &Path) -> Result<Option<Vec<String>>, String> {
         let Some(list) = list.filter(is_it) else {
             return Ok(None);
         };
-        all.extend(context::staged(&list));
+        let Some(own) = context::own(&list) else {
+            return Ok(None);
+        };
+        all.extend(std::iter::once(own).chain(context::staged(&list)));
     }
     Ok((!rounds.is_empty()).then_some(all))
 }
@@ -184,7 +188,7 @@ impl Inputs {
 /// `known`.
 ///
 /// # Errors
-/// One that can't be read, or that is another step's.
+/// One that can't be read, or that nothing but the call says is the step's.
 pub async fn opened(
     forge: &dyn RunForge,
     run: &Run,
@@ -208,7 +212,7 @@ pub async fn opened(
             continue;
         }
         // The review is posted there before anything else asks whose it is.
-        if let Some(why) = round_inputs::taken(run, &args.step, &pr)? {
+        if let Some(why) = round_inputs::unproven(forge, run, &args.step, &change).await? {
             return Err(why);
         }
         let project = project_of(&pr).ok_or_else(|| format!("`{pr}` is no PR reference"))?;
@@ -673,6 +677,7 @@ pub async fn fix(
         .collect();
     let every = touched.iter().flatten().cloned().collect();
     context::neighbours(forge, run, &args.step, (&projects, &every), &mut texts).await?;
+    context::name_own(&mut texts, issue);
     let rules = (accepted(&changes).iter().zip(&touched))
         .map(|(stood, touched)| rule_files(&copy, stood, touched))
         .collect::<Result<Vec<_>, String>>()?;

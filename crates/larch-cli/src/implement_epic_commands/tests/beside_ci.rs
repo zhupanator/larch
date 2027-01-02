@@ -4,7 +4,7 @@
 mod beside_ci_tests {
     use super::super::{
         check,
-        child_panel::child_panel_tests::{Child, has},
+        child_panel::child_panel_tests::{Child, TEXT, has},
         child_review::child_review_tests::{
             ITEM, Told, agreed, moves_away, repaired, repairs, request, second,
         },
@@ -29,6 +29,7 @@ mod beside_ci_tests {
         implement_epic::{
             advance::Ending,
             ci::{Check, CheckState, Conclusion},
+            ci_absence::{Evidence, Expected, Unshown},
             forge::{Branch, ChangeState, ForgeKind, Mergeability, Moved},
             handback::recording::{RecordLine, digest},
             ledger::loop_key,
@@ -41,7 +42,7 @@ mod beside_ci_tests {
         },
     };
     use larch_test_support::{CallHook, FakePipeline, git};
-    use std::{fs, path::Path, rc::Rc, sync::Arc};
+    use std::{collections::BTreeSet, fs, path::Path, rc::Rc, sync::Arc};
 
     const ACCOUNT: &str = "## intended\nx\n## decisions\nx\n## rejected\nnone\n## weak spots\nnone\n## unchecked\nnone\n## evidence\nx\n## left\nthe docs\n";
 
@@ -74,10 +75,7 @@ mod beside_ci_tests {
         if !dir.join("brief-own.md").exists() {
             fs::write(dir.join("brief-own.md"), "the brief").expect("brief");
         }
-        let text = format!(
-            "step: s1\nverdict: more\nmr: {pr}\nhead: {}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: -\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 0\nblocking: -\nother: -\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: {next}\nleft: none\n",
-            heads(child)
-        );
+        let text = hand_back(child, pr, next);
         fs::write(dir.join("handback.md"), &text).expect("hand-back");
         beside::hand_over(&child.run, "s1", &dir, ACCOUNT).expect("handed over");
         let mut table = child.run.table().expect("table");
@@ -85,6 +83,13 @@ mod beside_ci_tests {
         table.steps[0].head = heads(child).split(", ").map(str::to_owned).collect();
         child.run.save_table(&table).expect("saved");
         recorded(&dir, &text, next);
+    }
+
+    fn hand_back(child: &Child, pr: &str, next: &str) -> String {
+        format!(
+            "step: s1\nverdict: more\nmr: {pr}\nhead: {}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: -\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 0\nblocking: -\nother: -\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: {next}\nleft: none\n",
+            heads(child)
+        )
     }
 
     fn recorded(dir: &Path, text: &str, next: &str) {
@@ -98,6 +103,27 @@ mod beside_ci_tests {
         };
         fs::write(dir.join("recorded.tsv"), line.render()).expect("receipt");
         fs::write(dir.join("next-phase"), format!("{next}\n")).expect("phase");
+    }
+
+    /// An owner hands over no PR that only its hand-back names.
+    #[test]
+    fn a_hand_over_takes_no_pr_that_nothing_shows_to_be_the_steps() {
+        for is_made in [false, true] {
+            let child = Child::new();
+            let pr = child.open(TEXT);
+            child.served();
+            if is_made {
+                child.made(&child.own);
+            }
+            let dir = child.step_dir();
+            fs::write(dir.join("brief-own.md"), "the brief").expect("brief");
+            let text = hand_back(&child, &pr, "first review");
+            fs::write(dir.join("handback.md"), text).expect("hand-back");
+            let took = beside::hand_over(&child.run, "s1", &dir, ACCOUNT);
+            assert_eq!(took.is_ok(), is_made, "{took:?}");
+            let why = took.err().unwrap_or_default();
+            assert_eq!(why.contains("is not shown to be step s1's"), !is_made);
+        }
     }
 
     /// `advance`, each job of the review done when it is started.
@@ -163,6 +189,67 @@ mod beside_ci_tests {
         handed(&child, &pr, "first review");
         agrees(&child);
         assert_eq!(child.machine.panel.reads().len(), 2);
+    }
+
+    /// CI that never starts is asked of the owner as a failed job, and its correction is
+    /// checked as the repair of one.
+    fn unstarted(is_late: bool) {
+        let (child, pr) = Child::begun();
+        finds_nothing(&child);
+        let (app, head) = (names(ForgeKind::GitHub).app, child.head());
+        let applies = Evidence {
+            head: String::new(),
+            target: String::new(),
+            unshown: Unshown::default(),
+            present: BTreeSet::new(),
+            expected: Expected::Checks("the workflow ci.yml applies".to_owned()),
+        };
+        let mut state = child.looped.world.forge.state();
+        state.checks.clear();
+        state.requires_checks.insert(app.to_owned(), false);
+        let settings = state.settings.get_mut(app).expect("settings");
+        settings.merge_without_checks = true;
+        state.ci_evidence.insert(pr.clone(), applies);
+        drop(state);
+        handed(&child, &pr, "first review");
+        let next = came_to(&child, "next");
+        assert_eq!(next, format!("first review: CI never started {pr}"));
+
+        while has(&child.first(), "STARTED ") {
+            assert_eq!(child.job().code, 0);
+        }
+        let repair = request(&child.first());
+        let text = fs::read_to_string(&repair.evidence).expect("the request");
+        assert!(text.contains("## job CI never started"), "{text}");
+        assert!(text.contains(&format!("it failed at {head}")), "{text}");
+        // Late and green there, it is no fault any more.
+        let green = vec![vec![check("test", Conclusion::Success)]];
+        if is_late {
+            ci(&child, &head, green);
+            handed(&child, &pr, "first review");
+            agrees(&child);
+            return;
+        }
+        let now = child.pushes(&pr, "fn login() { keep_both() }\n");
+        let answer = repaired("job CI never started", &now);
+        child.answers(&repair.id, &answer).expect("taken");
+        child.says(
+            "codex",
+            &format!("heads: {now}\n## job CI never started. done: it is\nnew: 0"),
+        );
+        ci(&child, &now, green);
+        handed(&child, &pr, "round 1 check");
+        agrees(&child);
+    }
+
+    #[test]
+    fn ci_that_never_starts_is_repaired_as_a_job() {
+        unstarted(false);
+    }
+
+    #[test]
+    fn ci_that_starts_late_and_green_needs_no_repair() {
+        unstarted(true);
     }
 
     /// Behavior 7: the owner is asked while CI still runs. A red that came before is

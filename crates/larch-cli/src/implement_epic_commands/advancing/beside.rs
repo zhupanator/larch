@@ -13,7 +13,7 @@ use crate::implement_epic_commands::{
     binding::{Pace, blocking, with_blocking_forge, with_forge},
     cleaning::clones_of,
     evidence_gate::{conflicts, failures, keep_conflict},
-    landing::{CiResult, CiStop, ci_waited},
+    landing::{CiResult, CiStop, ci_waited, owe_stopped},
     ledger::is_cancelled,
     named_step, one_owner, read_optional_file,
     recovering::loop_of,
@@ -226,7 +226,10 @@ impl Operation<'_> {
     fn heard(&self, (pr, head, end): Heard, known: &mut Known) -> Result<Option<Halt>, String> {
         let result = match end? {
             Ok(result) => result,
-            Err(stop) => return Ok(Some(Halt::Ends(again(&stop.why)))),
+            Err(stop) => {
+                owe_stopped(self.run, &self.kept.transfer.step, &pr, &stop)?;
+                return Ok(Some(Halt::Ends(again(&stop.why))));
+            }
         };
         keep_slow(self.dir, &result.lines)?;
         match result.verdict {
@@ -468,14 +471,15 @@ pub fn hand_over(run: &Run, step: &str, dir: &Path, text: &str) -> Result<(), St
     if given.owner.verdict != Verdict::More || !next || prs.is_empty() || loop_of(run).is_none() {
         return Ok(());
     }
-    let (changes, _) = with_forge(&run.epic(), async |forge, _| {
-        reviewing::current(forge, prs).await
-    })?;
-    for pr in prs {
-        if let Some(why) = round_inputs::taken(run, step, pr)? {
-            return Err(why);
+    let changes = with_forge(&run.epic(), async |forge, _| {
+        let (changes, _) = reviewing::current(forge, prs).await?;
+        for change in &changes {
+            if let Some(why) = round_inputs::unproven(forge, run, step, change).await? {
+                return Err(why);
+            }
         }
-    }
+        Ok(changes)
+    })?;
     let table = run.table()?;
     let row = named_step(&table, step)?;
     let (mut all, mut merged) = (Vec::new(), Vec::new());

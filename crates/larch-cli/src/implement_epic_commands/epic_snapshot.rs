@@ -275,8 +275,11 @@ pub(super) async fn left_by(
             // Where the words are gone, the PR still shows that it lacks them.
             let is_lost = told.lacks_words();
             let mut all = carried_from(&told)?;
-            for one in (all.iter_mut()).filter(|it| is_lost || !shown.contains(it)) {
-                one.id = kept_private(&one.id)?;
+            // What the PR doesn't show goes by the name that it has there.
+            for (one, there) in all.iter_mut().zip(&shown) {
+                if is_lost || one != there {
+                    one.id = kept_private(&there.id)?;
+                }
             }
             all
         }

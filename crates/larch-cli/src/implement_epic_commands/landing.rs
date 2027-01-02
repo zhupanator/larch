@@ -3809,21 +3809,34 @@ fn owe_repair(
     one_owner::owe(&dir, &due)
 }
 
+/// As a landing does, when another wait for the CI of `pr` ended in `stop`, if that is that
+/// it never started.
+///
+/// # Errors
+/// Names a file that can't be written.
+pub(super) fn owe_stopped(run: &Run, name: &str, pr: &str, stop: &CiStop) -> Result<(), String> {
+    let output = format!("{UNSTARTED}{pr} {}\nblocked {}", stop.shown, stop.why);
+    unstarted(&output).map_or(Ok(()), |digest| owe_unstarted(run, name, &output, &digest))
+}
+
 /// The step's owner owes what brings the CI that the landing of `output` waited for in
 /// vain. Its evidence, of `digest`, is the PR's own text, so a file has it.
 fn owe_unstarted(run: &Run, name: &str, output: &str, digest: &str) -> Result<(), String> {
     let shown = unstarted_line(output).unwrap_or_default();
     let ended = last_line(output);
     let dir = run.step_dir(name)?;
-    let file = dir.join(format!("ci-unstarted-{}.md", &digest[..12]));
+    let own = format!("{}{}", evidence_gate::CI_NEVER_CAME, &digest[..12]);
+    let file = dir.join(format!("{own}.md"));
     let text = format!(
-        "# Why {name} can't land\n\nChecks that should run at the head never came. Correct the cause where the PR can: a commit pushed again, or the workflow's own file. Else hand back `escalate: stuck {CI_UNSTARTED} <PR>: <cause>`. At the same head the next landing ends the same way.\n\n```text\n{ended}\n{shown}\n```\n"
+        "# Why {name} can't land\n\nChecks that should run at the head never came. Correct the cause where the PR can: a commit pushed again, or the workflow's own file. The step's review asks for the job `{CI_UNSTARTED}`: answer it with the commit that corrects it, or leave it there and say why. Where nothing in the PR corrects it, hand back `escalate: stuck {CI_UNSTARTED} <PR>: <cause>`. At the same head the next landing ends the same way.\n\n```text\n{ended}\n{shown}\n```\n"
     );
     super::write_atomic(&file, &text)?;
-    let head = shown
-        .split(' ')
-        .nth(2)
-        .filter(|head| timeline::is_full_sha(head));
+    let mut words = shown.split(' ').skip(1);
+    let (pr, head) = (words.next(), words.next());
+    let head = head.filter(|head| timeline::is_full_sha(head));
+    if let (Some(pr), Some(head)) = (pr, head) {
+        evidence_gate::keep_unstarted(&dir, &own, pr, head)?;
+    }
     let due = Due {
         head: head.map(str::to_owned),
         ..Due::new(Cause::Repair, vec![file.display().to_string()])

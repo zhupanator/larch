@@ -519,7 +519,8 @@ pub mod review_engine_keeping_tests {
             }));
             let step = here.path().join("step");
             fs::create_dir_all(step.join("review-1")).expect("a round");
-            fs::write(step.join("review-1/inputs.json"), "{}\n").expect("inputs");
+            let inputs = "{\"path\":\"src/one.rs\"}\n";
+            fs::write(step.join("review-1/inputs.json"), inputs).expect("inputs");
             let whole = Mutex::new(None);
             let keep = |text: &str| {
                 whole.lock().expect("held").replace(text.to_owned());
@@ -530,7 +531,9 @@ pub mod review_engine_keeping_tests {
             runtime.block_on(posted).expect("posted");
             let words = &answer.findings[0].text;
             let comments = forge.state().issues[TARGET].comments.clone();
-            assert!(comments.iter().all(|it| !it.body.contains(words)));
+            // Nor is there what was reviewed.
+            let tells = |body: &str| body.contains(words) || body.contains("src/one.rs");
+            assert!(comments.iter().all(|it| !tells(&it.body)));
             let whole = whole.into_inner().expect("held").expect("kept");
             assert!(whole.contains(words));
 
@@ -543,6 +546,29 @@ pub mod review_engine_keeping_tests {
             assert_eq!(back(Some(&whole)), Ok(Ok(true)));
             let back = answered(ask(there.path(), &call, "one", None, &mut nobody));
             assert_eq!(back, answer);
+        });
+    }
+
+    /// A review of which only the inputs are there is withheld too, and isn't taken for
+    /// none.
+    #[test]
+    fn a_withheld_review_that_just_began_is_one() {
+        on_both(|forge, runtime| {
+            let here = tempfile::tempdir().expect("directory");
+            let step = here.path().join("step");
+            fs::create_dir_all(step.join("review-1")).expect("a round");
+            fs::write(step.join("review-1/inputs.json"), "{}\n").expect("inputs");
+            let keeping = keeper(here.path());
+            let keep = |_: &str| Ok(());
+            fs::create_dir_all(here.path().join("epic-1")).expect("the answers");
+            let posted = keeping.post_all(forge, TARGET, &step, Shown::NamesAlone, &keep);
+            runtime.block_on(posted).expect("posted");
+            let there = tempfile::tempdir().expect("directory");
+            let theirs = keeper(there.path());
+            let step = there.path().join("step");
+            let back = runtime.block_on(theirs.bring_back(forge, TARGET, &step, None));
+            let why = back.expect("read").expect_err("not here");
+            assert!(why.contains("only the machine that ran"), "{why}");
         });
     }
 

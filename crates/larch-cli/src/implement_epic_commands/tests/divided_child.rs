@@ -59,6 +59,39 @@ mod divided_child_tests {
         briefs
     }
 
+    /// Which files a large change has is for who can read all that was reviewed.
+    #[test]
+    fn a_pr_names_no_file_of_a_withheld_review() {
+        for public in [true, false] {
+            let child = Child::new();
+            let n = names(child.kind);
+            for (name, lines) in LARGE {
+                write(&child.own, name, &"1\n".repeat(lines));
+            }
+            commit(&child.own, "More of it");
+            let forge = child.looped.world.forge.clone();
+            forge.add_project(n.lib);
+            let issue = format!("{}#9", n.lib);
+            forge.add_issue(&issue, "Limits", "Its limits.");
+            let mut state = forge.state();
+            let settings = state.settings.get_mut(n.lib).expect("project");
+            (settings.public_files, settings.public_items) = (public, public);
+            drop(state);
+            let mut table = child.run.table().expect("table");
+            table.steps[0].issue = Some(issue);
+            child.run.save_table(&table).expect("table");
+            let (child, pr) = child.opened(TEXT);
+            assert_eq!(child.fixed().division.parts.len(), 2);
+            answers(&child, &child.head(), |_, _| false);
+            child.job();
+            let state = forge.state();
+            let comments = &state.changes[&pr].comments;
+            let told = comments.iter().any(|it| it.body.contains("src/two.rs"));
+            drop(state);
+            assert_eq!(told, public);
+        }
+    }
+
     fn is_part(brief: &str, file: &str) -> bool {
         brief.contains("## Your part") && brief.contains(&format!("\n- `{file}`"))
     }
@@ -368,10 +401,11 @@ mod divided_child_tests {
                 .iter()
                 .map(|number| format!("{}#{number}", n.app))
                 .collect();
-            assert_eq!(given(&child.step_dir()), Ok(Some(expected.clone())));
+            let all = [&[format!("{}#5", n.app)], &expected[..]].concat();
+            assert_eq!(given(&child.step_dir()), Ok(Some(all)));
             let inputs = child.step_dir().join("review-1/inputs");
             let list = fs::read_to_string(inputs.join("issues")).expect("the list");
-            assert_eq!(list.contains("none"), expected.is_empty(), "{list}");
+            assert!(!list.contains("none"), "{list}");
             for at in 1..=4 {
                 let text = fs::read_to_string(inputs.join(format!("neighbour-{at}.md")));
                 let number = expected.get(at - 1).and_then(|it| it.rsplit('#').next());

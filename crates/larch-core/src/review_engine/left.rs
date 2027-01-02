@@ -11,7 +11,7 @@ use super::{
     },
     verdict::Side,
 };
-use crate::private_key_line;
+use crate::{private_key_line, redact_issue_text_outbound};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -104,13 +104,17 @@ impl Cause {
 
     /// The job that a forge or a validation calls `name`. An answer, and every
     /// text for people, has to name it, so one with a private key's BEGIN mark
-    /// goes by its digest.
+    /// goes by its digest. One that looks like a key has it beside its public form, in
+    /// which two names can be alike.
     #[must_use]
     pub fn job(name: &str) -> Self {
         Self::Job(if private_key_line(name).is_some() {
             format!("with a key's mark in its name, {}", Digest::of(name))
         } else {
-            name.to_owned()
+            match redact_issue_text_outbound(name) {
+                Ok(public) if public != name => format!("{public}, {}", Digest::of(name)),
+                _ => name.to_owned(),
+            }
         })
     }
 }
@@ -238,12 +242,28 @@ const KEPT: &str = "kept private, since the review tells of something about secu
 
 impl Left {
     /// The same without the review's words: everything is named, graded and tied to its
-    /// commits, and says nothing else.
+    /// commits, and says nothing else. A job goes by its number among those here.
     #[must_use]
     pub fn without_words(&self) -> Self {
         let kept = || KEPT.to_owned();
+        let mut jobs: Vec<&str> = Vec::new();
+        for repair in &self.repairs {
+            if let Cause::Job(name) = &repair.due.cause
+                && !jobs.contains(&name.as_str())
+            {
+                jobs.push(name);
+            }
+        }
+        let unnamed = |cause: &Cause| match cause {
+            Cause::Job(name) => {
+                let at = jobs.iter().position(|it| it == name);
+                Cause::Job(format!("{} kept private", at.map_or(0, |at| at + 1)))
+            }
+            other => other.clone(),
+        };
         let repairs = self.repairs.iter().map(|it| {
             let due = Due {
+                cause: unnamed(&it.due.cause),
                 failure: kept(),
                 required: kept(),
                 cases: Vec::new(),

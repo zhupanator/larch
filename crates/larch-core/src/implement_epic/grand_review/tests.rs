@@ -471,6 +471,81 @@ mod told_tests {
         }
     }
 
+    /// What not everyone in the project can read is named in no way, also where it is the
+    /// project's own.
+    #[test]
+    fn a_closed_issue_of_the_project_is_named_in_no_finding() {
+        let at = place(1, 1);
+        let mut round = Round::new(&at, &[APP], &["a"]);
+        round.closed = vec!["acme/app#4".to_owned(), "acme&5".to_owned()];
+        let words = local(&id(&at, 1), APP, "it is lost");
+        for said in [
+            "acme/app#4 asks for it",
+            "as #4 says",
+            "sources/acme~app+4.md:3 has it",
+            "https://gitlab.com/acme/app/-/issues/4 has it",
+            "https://gitlab.com/groups/acme/-/epics/5 has it",
+            "acme&5 has it",
+        ] {
+            let why = round.words(&words.replace("it is lost", said));
+            let why = why.expect_err(said);
+            assert!(
+                why.contains("not everyone in the project can read"),
+                "{why}"
+            );
+        }
+        let cited = "contract acme/app#4: it is asked";
+        let evidence = "code acme~app@main/src/b.rs:9: it stops early";
+        assert!(round.words(&words.replace(evidence, cited)).is_err());
+        for said in ["as #40 and acme/app#41 say", "the 4 pages are lost"] {
+            assert!(
+                round.words(&words.replace("it is lost", said)).is_ok(),
+                "{said}"
+            );
+        }
+    }
+
+    /// Every settled case is worded for a project, and told without its number.
+    #[test]
+    fn no_settled_case_gets_lost_in_the_wording() {
+        let at = place(1, 1);
+        let mut round = Round::new(&at, &[APP, WEB], &["a"]);
+        let Settled::Repair { condition, .. } = &mut round.settlement.items[0].outcome else {
+            panic!("a repair");
+        };
+        condition.cases = vec!["an empty page".to_owned(), "a cut page".to_owned()];
+        let asked = round.request().expect("asked").text;
+        assert!(asked.contains("> case: 2: a cut page\n"), "{asked}");
+        let words = |project, cases: &str| {
+            let words = local(&id(&at, 1), project, "it is lost");
+            words.replace("proof:", &format!("{cases}proof:"))
+        };
+        for (one, other, why) in [
+            ("", "", "no project has a `case: 1: ...` line"),
+            (
+                "case: 1: no row\n",
+                "",
+                "no project has a `case: 2: ...` line",
+            ),
+            ("case: no row\n", "case: 2: half\n", "begins with no number"),
+            (
+                "case: 1: no row\n",
+                "case: 3: half\n",
+                "begins with no number",
+            ),
+        ] {
+            let refused = round.words(&(words(APP, one) + &words(WEB, other)));
+            let refused = refused.expect_err(why);
+            assert!(refused.contains(why), "{refused}");
+        }
+        let all = words(APP, "case: 1: no row\n") + &words(WEB, "case: 2: half: a row\n");
+        let locals = round.words(&all).expect("words");
+        let told = round.findings(Some(&locals)).expect("findings");
+        let cases = told.iter().map(|it| it.findings[0].told.as_ref());
+        let cases: Vec<_> = cases.map(|it| &it.expect("told").due.cases[..]).collect();
+        assert_eq!(cases, [["no row"], ["half: a row"]]);
+    }
+
     /// What is about security is posted by its name alone.
     #[test]
     fn a_private_finding_has_no_posted_text() {

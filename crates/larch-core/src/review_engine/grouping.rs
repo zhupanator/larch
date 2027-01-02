@@ -6,7 +6,7 @@
 
 use super::{
     asking::{Fields, Request, cited, labelled, one_line, severity, shown},
-    localizing::stays_in,
+    localizing::Audience,
     record::Record,
     subject::{Party, Place, Severity, distinct, filled},
 };
@@ -193,8 +193,8 @@ pub struct Child {
 /// What the driver groups.
 pub struct Ungrouped<'a> {
     pub place: &'a Place,
-    /// Every project that the epic lands in.
-    pub projects: &'a [String],
+    /// Every project that the epic lands in, and what not everyone there can read.
+    pub audience: Audience<'a>,
     /// Those that no child has yet, each project's in its order.
     pub findings: Vec<(Reference, &'a Finding)>,
     pub children: &'a [Child],
@@ -468,7 +468,11 @@ impl Ungrouped<'_> {
             faults.push(format!("{what}: a critical finding is repaired alone"));
         }
         let texts: Vec<&str> = group.texts().collect();
-        faults.extend(stays_in(&what, &group.project, (&texts, &[]), self.projects).err());
+        faults.extend(
+            self.audience
+                .admits(&what, &group.project, (&texts, &[]))
+                .err(),
+        );
         for need in &group.needs {
             let there = match &need.on {
                 On::Group(number) => groups.iter().any(|it| it.number == *number),

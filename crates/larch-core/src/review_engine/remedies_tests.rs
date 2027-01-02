@@ -3,6 +3,7 @@
 mod asked_tests {
     use super::super::{
         left::Cause,
+        localizing::Audience,
         remedies::{Choice, Inventory, Judgment, Landed, Open, Question, Weighed, chosen, plans},
         repairs::Due,
         subject::{ItemId, Party, Severity},
@@ -69,7 +70,10 @@ mod asked_tests {
             options,
             leaving,
             before: "",
-            projects: &projects,
+            audience: Audience {
+                projects: &projects,
+                closed: &[],
+            },
             landed: &landed,
             criteria: &[("acme/app#7:exit:1".to_owned(), "It lists all".to_owned())],
         };

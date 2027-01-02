@@ -9,7 +9,7 @@
 use super::{
     asking::{Fields, Request, cited, labelled, one_line, severity},
     grouping::Lines,
-    localizing::stays_in,
+    localizing::Audience,
     subject::{ItemId, Party, distinct, filled},
 };
 use crate::implement_epic::{
@@ -276,8 +276,8 @@ pub struct Question<'a> {
     pub leaving: bool,
     /// What was tried and passed over, and how each check ended.
     pub before: &'a str,
-    /// Every project that the epic lands in.
-    pub projects: &'a [String],
+    /// Every project that the epic lands in, and what not everyone there can read.
+    pub audience: Audience<'a>,
     pub landed: &'a [Landed],
     /// The epic's exit criteria: id and text.
     pub criteria: &'a [(String, String)],
@@ -399,7 +399,9 @@ impl Question<'_> {
                 continue;
             };
             let project = project.map(str::trim);
-            if let Some(other) = project.filter(|it| !self.projects.iter().any(|own| own == it)) {
+            if let Some(other) =
+                project.filter(|it| !self.audience.projects.iter().any(|own| own == it))
+            {
                 faults.push(format!("{} is no project of the epic", quoted(other)));
                 continue;
             }
@@ -520,7 +522,7 @@ impl Question<'_> {
         let paths: Vec<String> = changes.iter().map(ToString::to_string).collect();
         let mut texts = texts.to_vec();
         texts.extend(paths.iter().map(String::as_str));
-        faults.extend(stays_in(what, project, (&texts, &[]), self.projects).err());
+        faults.extend(self.audience.admits(what, project, (&texts, &[])).err());
     }
 
     /// Refuse a revert that leaves out the harm's own change, or what was built on

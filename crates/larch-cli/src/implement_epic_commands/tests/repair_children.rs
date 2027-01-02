@@ -30,7 +30,7 @@ mod repair_children_tests {
         table::{MovedRow, StateTable, Step, StepState},
         withheld_words::{WHAT, WHAT_PRIVATE},
     };
-    use larch_core::review_engine::subject::Severity;
+    use larch_core::review_engine::{localizing::Audience, subject::Severity};
     use larch_test_support::{CallHook, LostWrite};
     use std::{
         collections::BTreeMap, fs, os::unix::fs::PermissionsExt as _, path::PathBuf, time::Duration,
@@ -103,7 +103,10 @@ mod repair_children_tests {
             then(&Reviewed {
                 place: &place,
                 all: &self.all,
-                projects: &[n.app.to_owned(), n.lib.to_owned()],
+                audience: Audience {
+                    projects: &[n.app.to_owned(), n.lib.to_owned()],
+                    closed: &[],
+                },
                 searched: &self.searched,
             })
         }

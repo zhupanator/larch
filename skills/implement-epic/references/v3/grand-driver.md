@@ -119,12 +119,12 @@ Below it write what a reader who knows only that project needs:
 - `title`: one line.
 - `failure`: what goes wrong in this project, or what it does that another part can't rely on. Say "a caller" or "the other side" where you would name another project.
 - `required`: what has to hold in this project. All its projects' results together meet the settled condition whole.
-- `case`: one case to cover, one line for each.
+- `case`: one case to cover, one line for each. Where the defect has settled cases, each line begins with the number of the one that it words, and every settled case has a line in at least one of its projects.
 - `proof`: what tells a real repair from a superficial one, shown in this project alone.
 - `evidence`: at least one piece, from this project only. In an epic of several projects, and where the epic's own issue is in another one, each piece names the project's tree, or an issue or a PR of the project, whatever its kind: `test acme~app@main/tests/pages.rs:12: <what it shows>`.
 - `repair`: one adequate way to do this project's part. It binds nobody.
 
-Keep the severity and the condition as they were settled. You divide them, and decide nothing again. An answer that names another project is refused.
+Keep the severity and the condition as they were settled. You divide them, and decide nothing again. An answer that names another project or such an issue is refused.
 
 End with your answer between the two marker lines. Copy the request's first line. A further line of a text is set in by two spaces:
 
@@ -135,7 +135,7 @@ request: <as in the request's first line>
 title: The client drops the last page
 failure: <what goes wrong here>
 required: <what has to hold here in its place>
-case: <one case to cover, one line for each>
+case: 1: <the settled case 1 as this project meets it, one line for each>
 proof: <what tells a real repair from a superficial one>
 evidence: code acme~app@main/src/a.rs:12: <what it shows>
 repair: <what is changed here, and where>

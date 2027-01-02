@@ -69,6 +69,18 @@ pub struct Verdict {
     pub cases: Vec<CaseShown>,
 }
 
+impl Verdict {
+    /// Its reason, with what was seen of each case that fails.
+    #[must_use]
+    pub fn told(&self) -> String {
+        let mut text = self.why.clone();
+        for (at, case) in (1..).zip(&self.cases).filter(|(_, case)| !case.holds) {
+            let _ = write!(text, "\n{CASE}{at}: {FAILS}: {}", case.why);
+        }
+        text
+    }
+}
+
 /// Whether one case can still happen after a repair.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -369,14 +381,8 @@ impl Checked {
         let is_seen = |of: &Cause| of.item().is_some() || self.revisions == revisions;
         let is_due = |of: &Cause| is_seen(of) && due.iter().any(|due| due.cause == *of);
         let open = (self.verdicts.iter()).filter(|it| !it.done && is_due(&it.cause));
-        open.map(|it| {
-            let mut text = format!("{}: {}", it.cause, it.why);
-            for (at, case) in (1..).zip(&it.cases).filter(|(_, case)| !case.holds) {
-                let _ = write!(text, "\n{CASE}{at}: {FAILS}: {}", case.why);
-            }
-            text
-        })
-        .collect()
+        open.map(|it| format!("{}: {}", it.cause, it.told()))
+            .collect()
     }
 
     /// What is still to be repaired of `repairs`, each with the condition it

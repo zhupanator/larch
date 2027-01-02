@@ -1411,6 +1411,15 @@ After the list.
             ("Makefile", "a~app@main/Makefile:3", true),
             ("a~app@main/src/a.rs:1", "a~lib@main/src/a.rs:1", false),
             ("a~app@main/src/a.rs:1", "a~app@old/src/a.rs:7", true),
+            ("[Makefile](Makefile)", "Makefile:3", true),
+            ("[Makefile](a~app@main/Makefile)", "Makefile:3", true),
+            ("Makefile (the check target)", "a~app@main/Makefile:3", true),
+            ("Dockerfile lines 3-9", "Dockerfile:4", true),
+            ("in the Jenkinsfile", "Jenkinsfile (the last stage)", true),
+            ("src/a.rs(30,4)", "**src/a.rs:Lock**", true),
+            ("docs/a.md#the-rule", "docs/a.md:30", true),
+            ("a/app#12: the first", "a/app#14: the first", false),
+            ("app/[id]/page.tsx:3", "app/[name]/page.tsx:3", false),
         ] {
             assert_eq!(is_in_one_file(one, other), is_it, "{one} {other}");
         }
@@ -1476,6 +1485,10 @@ After the list.
             ("Dockerfile", "", false),
             ("it", "", true),
             ("cuts of it", "", false),
+            ("**src/a.rs:30**", "", true),
+            ("src/a.rs#L30", "", true),
+            ("[the rule](src/a.rs#L30)", "", true),
+            ("**src/c.rs:30**", "", false),
         ] {
             assert_eq!(is_on(&changed, at, &[said]), is_it, "{at} {said}");
         }

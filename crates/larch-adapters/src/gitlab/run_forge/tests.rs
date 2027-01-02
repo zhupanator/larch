@@ -1494,7 +1494,7 @@ pub(super) mod gitlab_run_forge_tests {
             "/pipelines" => answer(
                 200,
                 &json!([
-                    {"id": 12, "sha": SHA, "ref": "main", "status": "failed", "source": "schedule"},
+                    {"id": 12, "sha": SHA, "ref": "main", "status": "failed", "source": "push"},
                     {"id": 7, "sha": SHA, "ref": "main", "status": "running", "source": "push"}
                 ]),
             ),
@@ -1535,6 +1535,7 @@ pub(super) mod gitlab_run_forge_tests {
                         "failure_reason": "downstream_pipeline_creation_failed"}
                 ]),
             ),
+            _ if rest.ends_with("/statuses") => answer(200, &json!([])),
             "/jobs/31/trace" => text_answer(200, stopped),
             "/jobs/21/trace" => answer(502, &json!({"message": "502 Bad Gateway"})),
             _ => answer(404, &json!({"message": "404 Not found"})),

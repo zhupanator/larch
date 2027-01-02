@@ -1259,15 +1259,20 @@ pub(in crate::implement_epic_commands) mod red_epic_tests {
         assert!(given_up.poll(&mut context).is_ready());
         assert!(!whole.host.next().contains("red-main"));
         assert_eq!(branch.open(), [false, false, false, true]);
-        // A person repairs it, which ends the tries, and its issue stays open: nobody has
-        // to wait for the pause any more.
+        // A person repairs it, which ends the tries. Nobody had the repair, so no agent
+        // has to prove it, and its issue stays open.
         branch.merges(false);
-        let agent = repair(6);
+        let lines = whole.host.call(&[]);
+        assert!(!lines.iter().any(pauses), "{lines:?}");
+        assert!(!branch.is_claimed());
         assert_eq!(branch.open(), [false, false, false, true]);
+        // The next failure doesn't wait for the pause.
+        branch.merges(true);
+        let agent = repair(6);
         branch.repaired();
         whole.host.call(&[]);
         ends(agent);
-        assert_eq!(branch.open(), [false; 4]);
+        assert_eq!(branch.open(), [false, false, false, true, false]);
     }
 
     #[test]

@@ -7,7 +7,7 @@ mod epic_snapshot_tests {
     use crate::{
         AuditIssue, AuditSnapshot, AuditSource, audit_snapshot_sha256, diagnose_audit_ledger,
         implement_epic::{
-            epic_check::left_harms,
+            epic_check::{left_due, left_harms},
             landed::{How, Paths},
             sorting::record::{is_in_one_file, is_on},
             table::StepKind,
@@ -235,6 +235,7 @@ mod epic_snapshot_tests {
                 ),
             ],
             carried: carried_by(&second, &StateTable::default()).expect("items"),
+            leaves: Vec::new(),
         }
     }
 
@@ -1144,6 +1145,7 @@ After the list.
                     .collect(),
                 changes: vec![change.clone()],
                 carried: Vec::new(),
+                leaves: Vec::new(),
             });
         }
         assert_eq!(grown.changes, now.changes);
@@ -1349,7 +1351,10 @@ After the list.
     }
 
     fn repair(cause: Cause) -> LastRepair {
-        let evidence = by_a_test();
+        let by = |test: &str| Evidence {
+            reference: test.to_owned(),
+            ..by_a_test().remove(0)
+        };
         LastRepair {
             due: Due {
                 cause,
@@ -1363,10 +1368,10 @@ After the list.
             fix: Fix {
                 commit: commit(2),
                 change: "the call".to_owned(),
-                failed: Shown::By(evidence.clone()),
-                cases: vec![evidence.clone()],
-                nearby: Shown::By(evidence.clone()),
-                recovery: Shown::By(evidence),
+                failed: Shown::By(vec![by("the failure")]),
+                cases: vec![vec![by("the example")]],
+                nearby: Shown::By(vec![by("the neighbours")]),
+                recovery: Shown::By(vec![by("the recovery")]),
                 elsewhere: "nowhere".to_owned(),
                 no_test: None,
                 left: None,
@@ -1501,6 +1506,22 @@ After the list.
         assert!(!carried[0].is_about_words());
     }
 
+    /// A check of this alone has the commits too, and the test that its author names.
+    fn a_check_is_told(what: Handed, facts: &[String], commits: &str) {
+        let one = Carried {
+            id: ItemId::new("s1.last-repair.7b-1").expect("an id"),
+            step: Some("s1".to_owned()),
+            prs: Vec::new(),
+            what,
+            demands: None,
+        };
+        let (_, told) = left_due(&one, 1).expect("a condition");
+        assert!(told.contains(commits), "{told}");
+        for shown in &facts[facts.len() - 4..] {
+            assert!(told.contains(shown), "{shown}: {told}");
+        }
+    }
+
     #[test]
     fn what_a_review_left_is_carried_by_name() {
         let repaired = Settled::Repair {
@@ -1542,10 +1563,35 @@ After the list.
                 why: "it was out".to_owned(),
             }],
         };
-        // What was left apart is settled: the record alone has it.
         // The repair's own evidence is a fact too.
-        let facts = Handed::Repair(Box::new(left.repairs[0].clone())).facts();
-        assert!(facts.contains(&"test a test: it passes".to_owned()));
+        let mut first = left.repairs[0].clone();
+        let revision = |head| Revision {
+            of: "a/app!7".to_owned(),
+            base: commit(1),
+            head: commit(head),
+        };
+        first.reviewed = vec![revision(3)];
+        first.changes = vec![left::Touched {
+            change: left::Change {
+                pr: "a/app!7".to_owned(),
+                from: commit(3),
+                to: commit(2),
+                digest: Digest::of("it"),
+            },
+            paths: Vec::new(),
+            equivalent: false,
+        }];
+        let handed = Handed::Repair(Box::new(first));
+        let facts = handed.facts();
+        // Whoever looks first at what nobody checked has both commits.
+        let both = format!(
+            "a/app!7: read last at {}, repaired at {}",
+            commit(3),
+            commit(2)
+        );
+        assert_eq!(facts[0], both);
+        a_check_is_told(handed, &facts, &both);
+        assert!(facts.contains(&"test the example: it passes".to_owned()));
         let ids = |left: &Left| -> Vec<String> {
             let items = carried_from(left).expect("items");
             items.iter().map(|it| it.id.to_string()).collect()
@@ -1556,6 +1602,7 @@ After the list.
                 "s1.repair.job-CI-a-b",
                 "s1.repair.job-CI-a-b.2",
                 "s1.disagreement.7b-1",
+                "s1.leave.7b-2",
                 "s1.gap.epic-generic.whole",
             ]
         );
@@ -1563,7 +1610,14 @@ After the list.
             place: place(EPIC, 1),
             ..left
         };
-        assert_eq!(ids(&cycle)[2], "cycle-1.disagreement.7b-1");
+        // What a cycle left is among the claims of its rounds.
+        assert_eq!(
+            ids(&cycle)[2..],
+            [
+                "cycle-1.disagreement.7b-1",
+                "cycle-1.gap.epic-generic.whole"
+            ]
+        );
     }
 
     /// Code can handle such words too (I-Gate-1).

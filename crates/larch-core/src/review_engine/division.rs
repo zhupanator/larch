@@ -17,6 +17,9 @@ pub const PART: usize = 1_000;
 /// That of one that searches only what changed since the first round.
 pub const SINCE: &str = "since";
 
+/// That of the search of a large change that comes after the others, for what they missed.
+pub const MISSED: &str = "missed";
+
 /// What a round's searches are for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Scope {
@@ -115,6 +118,16 @@ impl Division {
             .collect()
     }
 
+    /// The search that comes once the others of the first round have answered, and is
+    /// told what they found. `None` for a smaller change.
+    ///
+    /// # Errors
+    /// None that a test doesn't show to be impossible.
+    pub fn informed(&self) -> Result<Option<Assignment>, String> {
+        let is_large = self.lines >= DIVIDED_FROM;
+        is_large.then(|| Assignment::new(MISSED)).transpose()
+    }
+
     /// What the search `assignment` is told of its part, empty for the whole.
     #[must_use]
     pub fn told(&self, assignment: &Assignment) -> String {
@@ -171,6 +184,12 @@ pub fn unsearched<'a>(answered: impl Iterator<Item = &'a Assignment>) -> Vec<usi
     let has: BTreeSet<usize> = found.iter().map(|(part, _)| *part).collect();
     let count = found.iter().map(|(_, count)| *count).max().unwrap_or(0);
     (1..=count).filter(|part| !has.contains(part)).collect()
+}
+
+/// Whether the answered searches `answered` of one reviewer are parts alone: nobody searched
+/// for what they missed.
+pub fn uninformed<'a>(mut answered: impl Iterator<Item = &'a Assignment> + Clone) -> bool {
+    answered.clone().any(|it| part_of(it).is_some()) && !answered.any(|it| it.as_str() == MISSED)
 }
 
 /// What the author of a plan or of a push is told of its `lines`, `None` for a smaller one.
@@ -256,6 +275,15 @@ mod division_tests {
     fn a_huge_file_is_never_cut() {
         assert_eq!(divided(&[("only", 9_000)]), [[""; 0]; 0]);
         assert_eq!(divided(&[("a", 9_000), ("b", 0)]), [[""; 0]; 0]);
+        // It is searched once more all the same, and a smaller change isn't.
+        for (lines, more) in [(1_499, None), (1_500, Some(MISSED))] {
+            let change = Division {
+                lines,
+                parts: Vec::new(),
+            };
+            let informed = change.informed().expect("an assignment");
+            assert_eq!(informed.as_ref().map(Assignment::as_str), more);
+        }
         let parts = divided(&[("a", 300), ("b", 9_000), ("c", 200)]);
         assert_eq!(parts, [vec!["a"], vec!["b", "c"]]);
     }

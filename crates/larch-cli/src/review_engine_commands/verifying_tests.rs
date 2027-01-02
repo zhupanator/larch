@@ -4,7 +4,7 @@ pub mod review_engine_verifying_tests {
         driving::Brought,
         grand::{Calls, Held, MAP, Stand},
         grand_tests::review_engine_grand_tests::{
-            Epic, Says, TREE, alone, brought, finds, nobody, runs_on, verdict,
+            Epic, Says, TREE, alone, brought, finds, leave, nobody, runs_on, verdict,
         },
         keeping_tests::review_engine_keeping_tests::ledger,
         records::{Read, Records},
@@ -112,6 +112,8 @@ pub mod review_engine_verifying_tests {
         steps: Vec<Step>,
         /// The late PRs with the paths that each changed, where there are several.
         late: BTreeMap<String, BTreeSet<TreePath>>,
+        /// What the reviews of what is checked left without a repair.
+        leaves: Vec<Carried>,
     }
 
     impl Cycle {
@@ -138,6 +140,7 @@ pub mod review_engine_verifying_tests {
                 root,
                 steps: vec![child],
                 late: BTreeMap::new(),
+                leaves: Vec::new(),
                 epic,
             }
         }
@@ -173,6 +176,7 @@ pub mod review_engine_verifying_tests {
                 }],
                 prs: Vec::new(),
                 left: Vec::new(),
+                leaves: self.leaves.clone(),
                 described: BTreeMap::from([(REPAIR.to_owned(), "# It holds\n".to_owned())]),
                 kept: false,
                 only_repairs: false,
@@ -436,12 +440,24 @@ pub mod review_engine_verifying_tests {
     /// record.
     #[test]
     fn late_work_is_checked_by_the_generic_reviewer() {
-        let cycle = Cycle::new();
+        let mut cycle = Cycle::new();
+        // No snapshot has what its review left.
+        cycle.leaves = vec![leave("s3.leave.R1-B002", "An empty name passes")];
         let done = cycle.late_to_the_end(&|call, stage| match call.duty {
             Duty::Check => {
                 assert_eq!(call.reviewer.as_str(), "epic-generic");
                 let note = fs::read_to_string(stage.join("note.md")).expect("note");
                 assert!(note.contains("a/app!13"), "{note}");
+                assert!(note.contains("`review/epic/left.md`"), "{note}");
+                let brief = fs::read_to_string(stage.join("brief.md")).expect("the brief");
+                let again = brief
+                    .split_once("\n## What to raise again\n")
+                    .expect("it may")
+                    .1;
+                assert!(again.contains("unless you have new evidence"), "{again}");
+                let left = stage.join("review/epic/left.md");
+                let left = fs::read_to_string(left).expect("what was left");
+                assert!(left.contains("src/a.rs:9 refuses it"), "{left}");
                 checks(stage, |_| panic!("nothing to judge"), LOCK)
             }
             _ => agrees(call, stage),

@@ -38,6 +38,10 @@ Read what was to be repaired and why, then every line that changed since, then e
 
 What lies in the rest of the change was searched before. Don't go through it again, and report nothing there that the later change neither brings, makes reachable nor makes worse. Don't raise again what `raised.md` has, in other words neither, unless the later change brought it back. State every place a repair must change in its `Repair:` line itself. Leave taste aside. If a step remains an assumption, including whether a guard exists, report the defect and name the assumption.
 
+## What is known already
+
+Other reviewers of this same commit reported the findings in `known.md`. They are being handled: report none of them again, in other words or from another side. They are the easy ones. Your task is what they missed. Notice which files, functions, states and callers they never mention, and begin there. Follow each of those paths to its end before you answer.
+
 ## The bug search
 
 You are reviewing a change for bugs. Read-only. The repository is your working directory.

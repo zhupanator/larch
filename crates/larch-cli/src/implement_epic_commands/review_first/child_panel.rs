@@ -68,7 +68,7 @@ use larch_core::{
         figures::figures,
         panel::{Level, Panel, Reviewer, Right, SetupProbe},
         rounds::{Opens, ROUNDS, Round as Records},
-        searching::{A_CLONE, Material},
+        searching::{A_CLONE, KNOWN, Material},
         subject::{Assignment, Party, Place, Revision, Unit},
     },
 };
@@ -395,9 +395,11 @@ impl<'a> Round<'a> {
     }
 
     /// The searches of the first round: the reviewer that checks later makes one for each
-    /// part of the change, and every other finder one of the whole.
+    /// part of the change, and every other finder one of the whole. The last of a large
+    /// change's comes after the others, and is the first one's again.
     pub(super) fn finders(&self, inputs: &Inputs) -> Result<Vec<(Party, Assignment)>, String> {
         let mut all = Vec::new();
+        let missed = inputs.fixed.division.informed()?;
         for one in self.panel.finders(Level::Child) {
             let finder = Party::new(one.role.id)?;
             let assignments = if one.role.may(Right::Check) {
@@ -406,6 +408,9 @@ impl<'a> Round<'a> {
                 vec![Assignment::whole()]
             };
             all.extend(assignments.into_iter().map(|it| (finder.clone(), it)));
+        }
+        if let Some(missed) = missed {
+            all.push((self.frontier(Right::Check)?, missed));
         }
         Ok(all)
     }
@@ -855,11 +860,12 @@ impl<'a> Round<'a> {
         hands: &Hands<'_>,
     ) -> Result<Ends, String> {
         let revisions = &of.revisions;
+        let is_informed = files.iter().any(|(name, _)| name == KNOWN);
         let demands = (hands.works).then(|| demands_at(self.run, self.step, revisions));
         // Of several searches none is the one that confirms: it is asked for that alone.
         let demands = demands
             .flatten()
-            .filter(|_| place.round == 1 && of.division.parts.is_empty());
+            .filter(|_| place.round == 1 && of.division.parts.is_empty() && !is_informed);
         if let Some(demands) = &demands {
             keep_demands(&self.dir, place, demands)?;
         }

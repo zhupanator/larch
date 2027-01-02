@@ -63,7 +63,7 @@ pub mod child_review_tests {
         sync::{Arc, Mutex, atomic::Ordering},
     };
 
-    const FINDING: &str = "### 1. The login is dropped\nat: src/auth.rs:1\nSituation: a second login\nExpected: it is kept\nActual: keep() drops it\nRules: none\nAssumption: none\nRepair: keep both\nread: src/auth.rs\nfindings: 1";
+    pub const FINDING: &str = "### 1. The login is dropped\nat: src/auth.rs:1\nSituation: a second login\nExpected: it is kept\nActual: keep() drops it\nRules: none\nAssumption: none\nRepair: keep both\nread: src/auth.rs\nfindings: 1";
     /// What a voice says of the one claim that is to be repaired.
     pub const REPAIR: &str = "B001 | repair | moderate | src/auth.rs:1 loses it";
     const OLDER: &str = "B001 | file | moderate | src/auth.rs:1 lost it before too";

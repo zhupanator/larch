@@ -1214,9 +1214,12 @@ impl Freeze<'_> {
         };
         let rest = std::mem::take(&mut read.carried).into_iter();
         // What a lost review left is of no step.
-        let rest: Vec<Carried> = rest
+        let (leaves, rest): (Vec<_>, Vec<_>) = rest
             .filter(|it| it.step.is_none() || landed(&it.step))
-            .collect();
+            .partition(Carried::is_leave);
+        let before = self.earlier.iter().flat_map(|it| &it.gathered.leaves);
+        all.leaves.extend(before.cloned());
+        and_left(&mut all.leaves, &leaves);
         all.carried.extend(rest);
         and_left(&mut all.carried, &self.left);
         let cycle = match self.at.unit {
@@ -1224,6 +1227,8 @@ impl Freeze<'_> {
             _ => 1,
         };
         found_wrong(&mut all.carried, &self.harms, cycle.saturating_sub(1))?;
+        // What nobody checked is looked at first.
+        (all.carried).sort_by_key(|it| !matches!(it.what, Handed::Repair(_)));
         self.children(&mut all);
         let mut earlier: Vec<Child> = Vec::new();
         for name in self.earlier.iter().flat_map(Snapshot::children) {

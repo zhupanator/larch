@@ -145,10 +145,6 @@ fn asked_in(area: &Area) -> impl Iterator<Item = Obligation> {
     (requirements.map(Obligation::Requirement)).chain(interfaces.map(Obligation::Interface))
 }
 
-fn carried_in(area: &Area) -> impl Iterator<Item = Obligation> {
-    area.carried.iter().cloned().map(Obligation::Carried)
-}
-
 /// Which of the carried items go first: a repair that nobody checked and a serious item
 /// that a review named, then a defect that is open, then a disputed one. A gap comes
 /// after all else, since nobody says that something is wrong there.
@@ -232,7 +228,8 @@ fn lists(map: &Map, snapshot: &Snapshot) -> Vec<(Vec<Obligation>, usize)> {
 }
 
 /// What a specialist examines one by one of what `is_own`, and how many more there are:
-/// its carried items first, and then what lies in the areas with the most changed lines.
+/// its carried items first, in the order of the snapshot, and then what lies in the areas
+/// with the most changed lines.
 fn selected(
     map: &Map,
     changed: impl Fn(&TreePath) -> usize,
@@ -240,7 +237,7 @@ fn selected(
 ) -> (Vec<Obligation>, usize) {
     let mut areas: Vec<&Area> = map.areas.iter().collect();
     areas.sort_by_cached_key(|it| Reverse(it.paths.iter().map(&changed).sum::<usize>()));
-    let carried = areas.iter().flat_map(|it| carried_in(it));
+    let carried = map.carried.iter().cloned().map(Obligation::Carried);
     let all = carried.chain(areas.iter().flat_map(|it| asked_in(it)));
     let mut seen = BTreeSet::new();
     let mut owes: Vec<_> = all
@@ -1084,6 +1081,14 @@ mod tests {
             let carried = |it: &&Obligation| matches!(it, Obligation::Carried(_));
             it.part.owes.iter().filter(carried).count()
         };
+        // In the order of the snapshot, which begins with the repairs that nobody checked,
+        // whatever area has them.
+        let own = of_role(&wave, "epic-state")[0];
+        let carried = own.part.owes.iter().filter_map(|it| match it {
+            Obligation::Carried(id) => map.carried.iter().position(|it| it == id),
+            _ => None,
+        });
+        assert!(carried.is_sorted(), "{:?}", own.part.owes);
         for (reviewer, all) in [("epic-data", 768 + 30), ("epic-requirements", 2_824 + 30)] {
             let own = of_role(&wave, reviewer)[0];
             assert_eq!([own.part.owes.len(), count(own)], [60, 30]);

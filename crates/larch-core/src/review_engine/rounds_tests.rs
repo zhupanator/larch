@@ -414,7 +414,20 @@ pub mod review_engine_rounds_tests {
         assert_eq!(child.next(), Ok(Next::Settle { round: 1 }));
         child.sorted(&[Side::File, Side::Leave]);
         assert_eq!(child.next(), Ok(agreed(1)));
-        assert!(child.left().expect("left").is_empty());
+        // What both voices left goes to the final review with what each said last.
+        let left = child.left().expect("left");
+        assert_eq!(left.check(), Ok(()));
+        let [one] = &left.disagreements[..] else {
+            panic!("{left:?}");
+        };
+        assert_eq!(
+            (one.item.as_str(), &one.outcome),
+            ("R1-B002", &Settled::Left)
+        );
+        assert_eq!((one.about.len(), one.said.len()), (1, 2));
+        assert!(!one.is_split());
+        let text = remainder(&left).expect("its text").concat();
+        assert!(text.contains("## Left: R1-B002\n"), "{text}");
 
         // Two: the repair is done.
         let mut child = Child::searched('a', 1);
@@ -853,6 +866,12 @@ pub mod review_engine_rounds_tests {
         claims.answered[0].assignment = Assignment::new("part-1-of-2").expect("assignment");
         let fault = divided.next().expect_err("one part alone is no review");
         assert!(fault.contains("part 2"), "{fault}");
+        let claims = divided.last().claims.as_mut().expect("claims");
+        let mut second = claims.answered[0].clone();
+        second.assignment = Assignment::new("part-2-of-2").expect("assignment");
+        claims.answered.push(second);
+        let fault = divided.next().expect_err("nobody was told of the parts");
+        assert!(fault.contains("missed"), "{fault}");
     }
 
     /// Behavior 5: the file says all of it, and nothing changed is taken.

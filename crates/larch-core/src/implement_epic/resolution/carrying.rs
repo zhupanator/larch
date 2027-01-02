@@ -5,7 +5,9 @@
 use super::{Event, Held, Operation, Series, State};
 use crate::{
     implement_epic::{
-        epic_check::{Confirmed, cause, landed_as, left_due, left_harms, note_left, told},
+        epic_check::{
+            Confirmed, cause, landed_as, left_due, left_harms, note_leaves, note_left, told,
+        },
         epic_snapshot::{Carried, is_kept_private},
         fell_short::{FellShort, is_kept},
         going_on::Harm,
@@ -419,6 +421,9 @@ pub struct Owing {
     pub criteria: Vec<(String, String)>,
     /// What the reviews of its children left.
     pub left: Vec<Carried>,
+    /// What those reviews left without a repair, which is settled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leaves: Vec<Carried>,
     /// The PRs that other operations landed, each with its commits if they are known.
     pub beside: Vec<String>,
     /// The title and description of each of `prs`, by its reference.
@@ -534,6 +539,7 @@ impl Owing {
             let _ = writeln!(text, "\n{one}");
         }
         note_left(&self.left, &mut text);
+        note_leaves(&self.leaves, &mut text);
         text
     }
 

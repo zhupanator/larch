@@ -4,6 +4,7 @@ mod review_engine_settling_tests {
         call::{CallId, Duty},
         checked::ultra_serious,
         claims::{Group, Inventory, Outcome, Proposal, Sorting},
+        left::Carried,
         record::{RecordRef, write},
         settled::{Contest, Contested, Said, Settled, Settlement},
         settling::{
@@ -357,6 +358,25 @@ mod review_engine_settling_tests {
             ],
         );
         assert_eq!(done(&left).items[0].outcome, Settled::Left);
+    }
+
+    /// #10762: what goes on of a leave has the last answer of each voice, also of one that
+    /// fell silent after it.
+    #[test]
+    fn a_leave_keeps_the_word_of_a_voice_that_fell_silent() {
+        let course = course(&place(), &[[REPAIR, LEAVE], ["-", STILL_LEFT]]);
+        let settled = done(&course);
+        let [group] = &settled.groups[..] else {
+            panic!("{settled:?}");
+        };
+        assert_eq!(group.outcome.side, Side::Leave);
+        let last = group.outcome.last_words();
+        let last: Vec<_> = last.map(|it| (it.exchange, it.verdict.side)).collect();
+        assert_eq!(last, [(0, Side::Repair), (1, Side::Leave)]);
+        let item = ItemId::new("R1-B001").expect("an item");
+        let carried = Carried::left(item, group, &claims_at(&place(), 1));
+        assert!(!carried.is_split(), "one voice alone decided it");
+        assert!(carried.decided_by.starts_with("one voice alone"));
     }
 
     /// The same: with one voice left to the end, what it wants repaired and what it calls

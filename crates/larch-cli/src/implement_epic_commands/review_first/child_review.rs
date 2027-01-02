@@ -51,7 +51,7 @@ use larch_core::{
         record::{RecordRef, write},
         repairs::{Answer, Repairs, asked},
         rounds::{LAST_SEARCH, Next, ROUNDS, Round as Records},
-        searching::{collect, collect_late, staged},
+        searching::{KNOWN, collect, collect_late, informed, staged},
         settling::Material as Settling,
         subject::{Assignment, Commit, Digest, Party, Place, Revision},
     },
@@ -232,18 +232,49 @@ impl Round<'_> {
         inputs: &Inputs,
         hands: &Hands<'_>,
     ) -> Result<(Vec<(Party, Assignment)>, Ends), String> {
-        let first = Searches {
+        let mut first = Searches {
             finders: self.finders(inputs)?,
             division: inputs.fixed.division.clone(),
             revisions: inputs.fixed.revisions(),
         };
-        let texts = inputs.texts()?;
-        let ends = self.search(
-            (&self.place, &first),
-            (&self.scope(WHOLE_FILES)?, &texts),
-            hands,
-        )?;
-        Ok((first.finders, ends))
+        let last = match inputs.fixed.division.informed()? {
+            Some(_) => first.finders.pop(),
+            None => None,
+        };
+        let mut texts = inputs.texts()?;
+        let mut scope = self.scope(WHOLE_FILES)?;
+        let mut ends = self.search((&self.place, &first), (&scope, &texts), hands)?;
+        let Some(last) = last else {
+            return Ok((first.finders, ends));
+        };
+        // It comes when nobody else has anything to say any more.
+        let answers: Option<Vec<_>> = (ends.iter())
+            .filter(|it| !matches!(it, Ok(Covered::Gap(_))))
+            .map(|it| match it {
+                Ok(Covered::Answered { answer, .. }) => Some(answer),
+                _ => None,
+            })
+            .collect();
+        let mut finders = first.finders.clone();
+        if let Some(answers) = answers {
+            let (told, known) = informed(&answers)?;
+            // The list that it was first asked with stays: its answer is to that one.
+            let dir = folder(&self.dir, self.place.round);
+            let known = match text(&dir.join(KNOWN))? {
+                Some(asked) => asked,
+                None if hands.works => {
+                    keep(&dir, KNOWN, known.as_bytes())?;
+                    known
+                }
+                None => known,
+            };
+            scope = [scope, told].join("\n\n");
+            texts[0].push((KNOWN.to_owned(), known));
+            first.finders = vec![last.clone()];
+            ends.extend(self.search((&self.place, &first), (&scope, &texts), hands)?);
+            finders.push(last);
+        }
+        Ok((finders, ends))
     }
 
     fn searched(&self, inputs: &Inputs, hands: &Hands<'_>, said: &mut Vec<String>) -> Went {
@@ -455,7 +486,7 @@ impl Round<'_> {
     }
 
     /// The frontier reviewer that has the right to `duty`.
-    fn frontier(&self, right: Right) -> Result<Party, String> {
+    pub(super) fn frontier(&self, right: Right) -> Result<Party, String> {
         let own = (self.panel.reviewers().iter()).find(|one| {
             let role = &one.role;
             role.level == Level::Child && role.may(right) && role.covers.is_none()

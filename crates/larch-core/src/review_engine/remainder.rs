@@ -326,7 +326,7 @@ fn render(left: &Left) -> Result<String, String> {
     }
     if left.is_empty() {
         text.push_str(
-            "\nnone: every repair was checked, and no disagreement and no gap is left.\n",
+            "\nnone: every repair was checked, no claim was left without one, and no disagreement and no gap is left.\n",
         );
     }
     for repair in &left.repairs {
@@ -383,7 +383,16 @@ fn unchecked(text: &mut String, repair: &LastRepair) {
 }
 
 fn apart(text: &mut String, carried: &Carried) {
-    let _ = writeln!(text, "\n## Disagreement: {}\n", carried.item);
+    let _ = writeln!(
+        text,
+        "\n## {}: {}\n",
+        if carried.is_split() {
+            "Disagreement"
+        } else {
+            "Left"
+        },
+        carried.item
+    );
     for about in &carried.about {
         let _ = writeln!(text, "- {}", inset(about));
     }

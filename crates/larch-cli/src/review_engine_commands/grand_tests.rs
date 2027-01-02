@@ -18,7 +18,7 @@ pub mod review_engine_grand_tests {
                 place, renamed,
             },
             forge::Comment,
-            grand_result::{Count, GrandResult, owed},
+            grand_result::{Count, GrandResult, named},
             panel_answer::{CLOSE, OPEN},
         },
         review_engine::{
@@ -429,6 +429,7 @@ pub mod review_engine_grand_tests {
             keeper: given.keeper,
             place: given.place,
             finders,
+            part: 1,
             division: None,
             material: &Material {
                 scope: given.scope,
@@ -455,7 +456,7 @@ pub mod review_engine_grand_tests {
             Searched::NotLaunched(why) => return Ok(Discovered::Held(Held::NotLaunched(why))),
             other => panic!("{other:?}"),
         };
-        let coverage = owed(given.map).into_iter().filter(|it| examined(it));
+        let coverage = named(given.map).into_iter().filter(|it| examined(it));
         let coverage = coverage.map(|what| Coverage {
             what,
             reviewer: party("epic-generic"),
@@ -607,7 +608,10 @@ pub mod review_engine_grand_tests {
             blocking: 0,
         };
         assert_eq!((result.confirmed, result.new), (one, one));
-        assert_eq!((result.owed, result.examined, result.gaps), (3, 3, 0));
+        assert_eq!(
+            (result.examined, result.unlisted.len(), result.gaps),
+            (3, 0, 0)
+        );
         assert_eq!(result.snapshot, epic.id);
         assert_eq!(result.findings[0].to_string(), "a/app C1-R1-F1");
         assert_eq!(epic.result(), Ok(Some(*result)));
@@ -623,28 +627,27 @@ pub mod review_engine_grand_tests {
         assert!(epic.goes(own(), &panel_that_asks, &nobody).is_err());
     }
 
-    /// Acceptance 6: what nobody examined holds the round before the two voices.
+    /// #10751: what was on no reviewer's list holds nobody up. The result says so by name,
+    /// apart from what was examined, and it is no gap.
     #[test]
-    fn an_unexamined_interface_holds_the_round() {
+    fn what_was_on_no_list_is_on_record_and_no_gap() {
         let epic = Epic::mapped();
         let panel = |given: &Discovering<'_>| {
             let finders = [(party("epic-generic"), assignment("whole"))];
             let not = Obligation::Interface("run".to_owned());
             searches(given, &finders, &|what| *what != not)
         };
-        let finding = |_: &CallId, stage: &Path| finds(stage, true);
-        let says: [&Says<'_>; 2] = [&finding, &nobody];
-        for says in says {
-            let stand = epic.goes((&[], ledger()), &panel, says);
-            let Ok(Stand::Held(Held::Incomplete(gaps))) = stand else {
-                panic!("{stand:?}");
-            };
-            assert_eq!(
-                gaps[0].what,
-                Some(Obligation::Interface("run".to_owned())),
-                "{gaps:?}"
-            );
-        }
+        let finds_none = |_: &CallId, stage: &Path| finds(stage, false);
+        let stand = epic.goes((&[], ledger()), &panel, &finds_none);
+        let Ok(Stand::Done(result)) = stand else {
+            panic!("{stand:?}");
+        };
+        assert_eq!(
+            result.unlisted,
+            [Obligation::Interface("run".to_owned())],
+            "{result:?}"
+        );
+        assert_eq!((result.unseen.len(), result.gaps), (0, 0));
         assert_eq!(epic.launched(), ["epic-generic whole"]);
     }
 

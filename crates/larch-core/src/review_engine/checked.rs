@@ -448,7 +448,6 @@ pub fn together(
                     _ => None,
                 },
                 carried: std::collections::BTreeSet::new(),
-                unseen: None,
                 kept: kept(raised) || raised.reach.as_ref().is_some_and(Reach::is_private),
             });
         }

@@ -12,6 +12,7 @@ mod closing_tests {
         Outcome, Run,
         closing::{finish, kept_private},
         epic_resolution::{folder, private_lost},
+        ledger,
         lifting::loop_dir,
         progress::advance,
         urgent,
@@ -29,7 +30,7 @@ mod closing_tests {
         },
         review_engine::subject::{Place, Severity, Unit},
     };
-    use std::{collections::BTreeSet, fs};
+    use std::{collections::BTreeSet, fs, path::PathBuf};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     const WORDS: &str = "The settings have a page.";
@@ -286,12 +287,22 @@ mod closing_tests {
                 lines.last().expect("a last"),
                 "terminal\tlifecycle-finalize"
             );
-            assert_eq!(lines[1..lines.len() - 1].join("\n") + "\n", summary);
+            // What may be posted is the epic's copy, and the operator's own comes apart.
+            let own = looped.dir().join("closing.md");
+            assert_eq!(lines[lines.len() - 2], format!("own\t{}", own.display()));
+            assert!(fs::read_to_string(own).expect("own").contains(&summary));
+            let for_all = lines[1..lines.len() - 2].join("\n") + "\n";
+            assert_eq!(for_all, ended.run.read("summary-for-all.md"));
+            assert!(
+                summary.contains(WORDS) && !for_all.contains(WORDS),
+                "{for_all}"
+            );
 
             // Nothing of the run is left on this machine.
             fs::remove_dir_all(looped.dir()).expect("loop directory");
             let lines = looped.start_in_scratch().expect("the end").join("\n");
             assert!(lines.contains("1 cycle, 1 round") && !lines.contains(WORDS));
+            assert!(!lines.contains("own\t"), "{lines}");
             assert!(lines.contains("only in the run's files"), "{lines}");
             assert_eq!(looped.world.forge.state().calls.len(), calls);
 
@@ -306,6 +317,52 @@ mod closing_tests {
             let why = looped.start_in_scratch().expect_err("no decision");
             assert!(why.contains("is closed: there is no run to start"), "{why}");
         }
+    }
+
+    /// The operator posts what `loop-end` prints, so their own copy is only named.
+    #[test]
+    fn what_may_be_posted_comes_apart_from_the_operators_copy() {
+        for kind in KINDS {
+            let ended = Ended::new(kind);
+            ended.finish().expect("finish");
+            let summary = ended.run.dir.join("summary.md").display().to_string();
+            (ended.looped).hand_back(1, "done", &ended.run.dir, "none", &summary);
+            let printed = ended.looped.end();
+            assert_eq!(printed[0], "done", "{printed:?}");
+            assert!(printed.contains(&format!("own\t{summary}")), "{printed:?}");
+            let text = printed.join("\n");
+            assert!(text.contains("1 cycle, 1 round") && !text.contains(WORDS));
+            assert!(ended.run.read("summary.md").contains(WORDS));
+        }
+    }
+
+    /// A run that no longer says its form gets no summary printed that may be the operator's.
+    #[test]
+    fn a_run_that_cannot_be_read_has_its_summary_only_named() {
+        let ended = Ended::new(ForgeKind::GitHub);
+        ended.finish().expect("finish");
+        let summary = ended.run.dir.join("summary.md").display().to_string();
+        fs::remove_file(ended.run.dir.join("epic")).expect("lost");
+        (ended.looped).hand_back(1, "done", &ended.run.dir, "none", &summary);
+        let printed = ended.looped.end();
+        assert!(printed.contains(&format!("own\t{summary}")), "{printed:?}");
+        assert!(!printed.join("\n").contains(WORDS), "{printed:?}");
+    }
+
+    /// The copy that may be posted is the epic's to the letter, without a secret.
+    #[test]
+    fn the_copy_for_all_is_as_the_epic_has_it() {
+        let ended = Ended::new(ForgeKind::GitHub);
+        let secret = format!("ghp_{}", "a1B2c3D4e5F6".repeat(3));
+        let mut state = ended.looped.world.forge.state();
+        let epic = state.issues.get_mut(ended.looped.epic).expect("epic");
+        epic.title = format!("[EPIC] Ship {secret}");
+        drop(state);
+        ended.finish().expect("finish");
+        let for_all = ended.run.read("summary-for-all.md");
+        assert!(!for_all.contains(&secret), "{for_all}");
+        let kept = ended.kept();
+        assert!(kept[0].contains(for_all.trim_end()), "{kept:?}");
     }
 
     #[test]
@@ -432,6 +489,17 @@ mod closing_tests {
         }
     }
 
+    /// Another run of the loop of `run`.
+    fn beside(run: &Run) -> PathBuf {
+        let name = run.dir.file_name().expect("a name").to_string_lossy();
+        let other = run.dir.with_file_name(format!("{name}-earlier"));
+        fs::create_dir(&other).expect("folder");
+        for file in ["epic", "session", ledger::RUN_TSV] {
+            fs::copy(run.path(file), other.join(file)).expect("copied");
+        }
+        other
+    }
+
     #[test]
     fn what_is_missing_keeps_the_epic_open_and_is_named() {
         for kind in KINDS {
@@ -505,10 +573,21 @@ mod closing_tests {
             let step = ended.run.step_dir("s1").expect("folder");
             fs::create_dir_all(&step).expect("folder");
             fs::write(step.join("private-C1-R1-F1.md"), "").expect("text");
+            // So is what the session had for the operator alone.
+            let session = ended.run.dir.join("steps/@session");
+            fs::create_dir_all(&session).expect("folder");
+            fs::write(session.join("private-1.md"), "").expect("text");
+            let of_earlier = beside(&ended.run).join("steps/@session");
+            fs::create_dir_all(&of_earlier).expect("folder");
+            fs::write(of_earlier.join("private-1.md"), "").expect("text");
             let kept = kept_private(&ended.run).expect("read");
-            assert_eq!(kept.len(), 2, "{kept:?}");
-            assert!(kept[0].ends_with("s1/private-C1-R1-F1.md"));
-            assert!(kept[1].ends_with("/left-x1-app.md"));
+            assert_eq!(kept.len(), 4, "{kept:?}");
+            assert_ne!(kept[0], kept[1]);
+            for own in &kept[..2] {
+                assert!(own.ends_with("/steps/@session/private-1.md"), "{own}");
+            }
+            assert!(kept[2].ends_with("s1/private-C1-R1-F1.md"), "{kept:?}");
+            assert!(kept[3].ends_with("/left-x1-app.md"), "{kept:?}");
 
             // The run is ahead of what the epic holds.
             let mut table = ended.run.table().expect("table");
@@ -558,6 +637,7 @@ mod closing_tests {
         assert!(ended.run.read("summary.md").contains(WORDS));
         assert_eq!(ended.closes(), 0);
         let lines = ended.looped.start_in_scratch().expect("the end");
-        assert!(lines[0] == "done" && lines.iter().any(|it| it.contains(WORDS)));
+        assert!(lines[0] == "done" && !lines.iter().any(|it| it.contains(WORDS)));
+        assert!(lines.iter().any(|it| it.starts_with("own\t")), "{lines:?}");
     }
 }

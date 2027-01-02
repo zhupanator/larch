@@ -13,6 +13,7 @@ use super::cost::{
     cli::KEY_PREFIX,
     driver::ROLE as LOOP_ROLE,
     once::{Seen, count_once},
+    without_directories,
 };
 use super::phases::Phase;
 use super::records::CostRow;
@@ -63,10 +64,14 @@ pub(super) const DOLLAR: u128 = 10_000;
 /// What the shared rows have and the epic's summary can't (#10705).
 const SHARED_HAS: &str = "The shared rows have all that the sessions and the loop cost up to this table, the closing of the epic too. The epic's summary is written before that is over, so its figure is lower.";
 
-/// The line a table that can't be made prints instead (`loop-end` at done).
+/// The line a table that can't be made prints instead (`loop-end` at done). It may be
+/// posted, as the table.
 #[must_use]
 pub fn none_line(why: &str) -> String {
-    format!("Each step's cost: none, {}", super::table::one_line(why))
+    format!(
+        "Each step's cost: none, {}",
+        without_directories(&super::table::one_line(why))
+    )
 }
 
 /// A step of the state, as the table shows it.
@@ -460,10 +465,12 @@ fn lacking_clauses(inputs: &Inputs) -> Vec<String> {
     let mut clauses = Vec::new();
     for session in &inputs.sessions {
         if !session.missing.is_empty() {
+            // The table may be posted, and an older comment can name a whole path.
+            let missing = session.missing.iter().map(|it| without_directories(it));
             clauses.push(format!(
                 "session {} lacks {}",
                 session.key,
-                session.missing.join(", ")
+                missing.collect::<Vec<_>>().join(", ")
             ));
         }
         for row in session.rows.iter().filter(|row| !row.cost.is_known()) {

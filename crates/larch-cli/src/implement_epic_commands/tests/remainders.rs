@@ -14,11 +14,12 @@ mod remainders_tests {
         implement_epic::{
             forge::{ForgeKind, RunForge},
             remainder_record::{self, Named},
-            table::{StateTable, Step, StepKind, StepState},
+            table::{StateTable, Step, StepKind, StepState, epic_mark},
         },
         review_engine::{
             left::{Gap, Left},
-            subject::{Assignment, Commit, Party, Place, Revision, Unit},
+            remainder::remainder,
+            subject::{Assignment, Commit, Digest, Party, Place, Revision, Unit},
         },
     };
     use std::fs;
@@ -127,6 +128,7 @@ mod remainders_tests {
             let named = child.publish(&child.left).expect("published");
             assert_eq!(child.comments().len(), 1);
             assert!(child.comments()[0].contains("\nnone: "));
+            assert!(!child.comments()[0].contains(names(kind).epic));
             assert_eq!(child.named(), Some(named.clone()));
             assert_eq!(child.read(), Ok(Some(child.left.clone())));
             assert_eq!(child.publish(&child.left).expect("again"), named);
@@ -143,6 +145,31 @@ mod remainders_tests {
             let note = &table.get("s1").expect("step").note;
             assert!(note.starts_with("an earlier note"), "{note}");
             assert_eq!(note.matches("review left").count(), 1, "{note}");
+        }
+    }
+
+    /// One that an earlier larch put there is read too.
+    #[test]
+    fn a_remainder_with_the_epics_name_is_read() {
+        for kind in KINDS {
+            let child = Child::new(kind);
+            child.publish(&child.left).expect("published");
+            let text = remainder(&child.left).expect("text").concat();
+            let mut state = child.world.forge.state();
+            let comment = &mut state.changes.get_mut(&child.pr).expect("pr").comments[0];
+            let n = names(kind);
+            comment.body = comment.body.replace(&epic_mark(n.epic, n.lib), n.epic);
+            assert!(comment.body.contains(n.epic));
+            drop(state);
+            let mut table = child.world.run.table().expect("table");
+            let named = Named {
+                round: 2,
+                digests: vec![Digest::of(&text).to_string()],
+            };
+            let step = table.get_mut("s1").expect("step");
+            step.note = remainder_record::noted("", &named);
+            child.world.run.save_table(&table).expect("table");
+            assert_eq!(child.read(), Ok(Some(child.left.clone())));
         }
     }
 

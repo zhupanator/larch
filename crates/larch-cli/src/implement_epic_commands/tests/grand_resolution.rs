@@ -1334,8 +1334,7 @@ mod grand_resolution_tests {
             let all = play.issues();
             let (_, body) = all.iter().find(|(it, _)| *it == issue).expect("there");
             assert!(body.contains("\n- `exit:1`\n"), "{body}");
-            let mut text = body.lines().filter(|it| !it.starts_with("<!--"));
-            assert!(!text.any(|it| it.contains(n.epic)), "{body}");
+            assert!(!body.contains(n.epic), "{body}");
         }
     }
 

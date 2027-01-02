@@ -32,15 +32,16 @@ use larch_core::{
         found::{AGAINST_NONE, FoundKind, NewStep, check_new_step, new_step, step_name},
         grand_review::{Finding, Findings, Reference},
         ops::add_step,
+        phases::review_of,
         protocol,
-        relocation::rename_project,
+        relocation::{names_before, rename_project},
         repair_children::{
             Beside, Left, PRIVATE_FILE, Repaired, Searched, Waits, ever_repaired_by, is_entry,
             keeps_back, kept_alone, left, marked, marker as repair_marker, markers, noted,
             outlived, private_file, repaired_before, repaired_by, step_moved, unmarked, unmerged,
             waited, withholds,
         },
-        table::{MovedRow, StateTable, Step, StepState, project_of},
+        table::{MovedRow, StateTable, Step, StepState, epic_digest, project_of, same_mark},
     },
     review_engine::{
         asking::Request,
@@ -420,7 +421,7 @@ pub(super) async fn is_one_kept_private(
         return Ok(true);
     };
     let moves = run.map_or_else(|| Ok(Vec::new()), relocating::moves)?;
-    let text = by_now(&whole(forge, issue).await?.body, &moves);
+    let text = by_now(&whole(forge, issue).await?.body, epic, &moves);
     Ok(keeps_back(&text, epic, project, &findings))
 }
 
@@ -447,10 +448,16 @@ pub(super) async fn reviewed_in_private(
     Ok(private)
 }
 
-/// The marked `body` of an issue, by the names that the projects have after `moves`.
-fn by_now(body: &str, moves: &[(String, String)]) -> String {
-    moves.iter().fold(body.to_owned(), |text, (from, to)| {
+/// The marked `body` of an issue, by the names that the projects and `epic` have after
+/// `moves`.
+fn by_now(body: &str, epic: &str, moves: &[(String, String)]) -> String {
+    let text = moves.iter().fold(body.to_owned(), |text, (from, to)| {
         rename_project(&text, from, to)
+    });
+    let (epic, _) = review_of(epic);
+    let before = names_before(epic, moves).into_iter();
+    before.fold(text, |text, was| {
+        text.replace(&epic_digest(&was), &epic_digest(epic))
     })
 }
 
@@ -612,7 +619,7 @@ impl<'a> Work<'a> {
             return Ok(marker.to_owned());
         }
         let text = whole(self.forge, issue).await?.body;
-        let line = text.lines().find(|line| self.now(line) == marker);
+        let line = text.lines().find(|line| same_mark(&self.now(line), marker));
         Ok(line.unwrap_or(marker).to_owned())
     }
 
@@ -656,7 +663,7 @@ impl<'a> Work<'a> {
 
     /// The marked `body` of an issue, by the names that the projects have now.
     fn now(&self, body: &str) -> String {
-        by_now(body, &self.moves)
+        by_now(body, &self.epic, &self.moves)
     }
 
     /// # Errors
@@ -1057,7 +1064,10 @@ impl<'a> Work<'a> {
         let marker = repaired.marker();
         let all = self.made(&repaired.group.project).await?;
         for issue in all {
-            if self.now(&issue.body).lines().any(|line| line == marker)
+            if self
+                .now(&issue.body)
+                .lines()
+                .any(|line| same_mark(line, &marker))
                 && let Usable::Yes(read) =
                     (self.usable(&repaired.group.project, &issue.reference)).await?
             {
@@ -1244,7 +1254,10 @@ impl<'a> Work<'a> {
         let marker = repaired.marker();
         // With what larch wrote in a comment, where the issue is another account's.
         let known = whole(self.forge, &issue).await?.body;
-        let there = self.now(&known).lines().any(|line| line == marker);
+        let there = self
+            .now(&known)
+            .lines()
+            .any(|line| same_mark(line, &marker));
         let alone = all.len() > 1 && all.iter().any(|it| self.is_critical(it));
         if !there
             && (state != StepState::Todo || !read.open || limits && (all.len() > MOST || alone))

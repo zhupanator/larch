@@ -34,7 +34,7 @@ use larch_core::{
         evidence::{AnswerFile, Findings, unit_name},
         posted::{
             Answer, ConversationFile, Posted, Restored, bundle_comments, for_everyone, named_alone,
-            public, read_answer, record_comments, restore, shown, units,
+            public, read_answer, record_comments, restore, shown, told_in, units,
         },
         record::{Record, RecordRef, take, write},
         rounds::ROUNDS,
@@ -316,7 +316,8 @@ impl Keeper<'_> {
         target: &str,
         record: &T,
     ) -> Result<RecordRef, String> {
-        let (name, bodies) = record_comments(record)?;
+        let project = project_of(target).ok_or_else(|| format!("`{target}` is no reference"))?;
+        let (name, bodies) = record_comments(record, project)?;
         self.refers(&name.place)?;
         keep(&self.records()?, &name.file(), write(record)?.as_bytes())?;
         if !self.read(forge, target).await?.holds(&name) {
@@ -492,7 +493,11 @@ impl Keeper<'_> {
         let there = self.restored(self.unit, &comments, &account)?;
         let due = left(&there)?;
         if !due.is_empty() {
-            let mut bodies = bundle_comments(self.unit, &due)?;
+            let told = due.into_iter().map(|it| Posted {
+                text: told_in(&it.text, self.subject, project),
+                ..it
+            });
+            let mut bodies = bundle_comments(self.unit, &told.collect::<Vec<_>>())?;
             // A part that is there already was posted before a stop.
             bodies.retain(|body| {
                 let same =

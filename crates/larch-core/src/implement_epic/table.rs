@@ -13,6 +13,7 @@
 
 use super::shared_notes::SharedNotes;
 use super::{is_token, protocol};
+use crate::review_engine::subject::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -452,6 +453,50 @@ pub fn epic_for(epic: &str, project: &str) -> String {
     } else {
         "an epic".to_owned()
     }
+}
+
+/// `epic` as what only larch reads in `project`, a mark or a record, names it: by its name
+/// where it is of that project, and elsewhere as [`epic_digest`] does.
+#[must_use]
+pub fn epic_mark(epic: &str, project: &str) -> String {
+    let name = epic.split(',').next().unwrap_or_default();
+    let is_own = project_of(name).is_some_and(|own| own.eq_ignore_ascii_case(project));
+    if is_own || !names_work(name) {
+        epic.to_owned()
+    } else {
+        format!("{}{}", epic_digest(name), &epic[name.len()..])
+    }
+}
+
+/// Whether `name` is that of an issue, or of a group's epic.
+fn names_work(name: &str) -> bool {
+    is_issue_ref(name) || name.contains('&')
+}
+
+/// What tells `epic` from every other one and doesn't give its name. Who guesses the name can
+/// confirm it.
+#[must_use]
+pub fn epic_digest(epic: &str) -> String {
+    let digest = Digest::of(&epic.to_ascii_lowercase());
+    format!("epic-{}", &digest.as_str()[..16])
+}
+
+/// Whether the line `line` is the mark `mark`, whichever of the two names its epic as
+/// [`epic_mark`] does: a mark from before that one has the name in every project.
+#[must_use]
+pub fn same_mark(line: &str, mark: &str) -> bool {
+    let by_digest = |mark: &str| -> Vec<String> {
+        let each = mark.split(' ').map(|word| {
+            let name = word.trim_end_matches(',');
+            if names_work(name) {
+                word.replace(name, &epic_digest(name))
+            } else {
+                word.to_owned()
+            }
+        });
+        each.collect()
+    };
+    line == mark || line.starts_with("<!-- implement-epic:") && by_digest(line) == by_digest(mark)
 }
 
 /// The project path of an issue or change reference.

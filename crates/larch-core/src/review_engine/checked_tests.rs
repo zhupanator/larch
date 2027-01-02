@@ -718,7 +718,7 @@ new: 1";
         let (repairs, named) = repairs();
         let checked = check(SPLIT).expect("read");
         assert_eq!(checked.needs(), [&named]);
-        let (name, bodies) = record_comments(&repairs).expect("comments");
+        let (name, bodies) = record_comments(&repairs, "acme/app").expect("comments");
         assert_eq!(name, named);
         let comment = |body: String| IdComment {
             id: "1".to_owned(),
@@ -737,7 +737,7 @@ new: 1";
         // A cycle's are there for the check of them, which has a unit of its own.
         let mut of_cycle = named.resolve::<Repairs>("repairs", text).expect("there");
         of_cycle.place.unit = Unit::Epic { cycle: 1 };
-        let (name, bodies) = record_comments(&of_cycle).expect("comments");
+        let (name, bodies) = record_comments(&of_cycle, "acme/app").expect("comments");
         let check = |cycle| Unit::Repairs {
             cycle,
             check: "7b".to_owned(),

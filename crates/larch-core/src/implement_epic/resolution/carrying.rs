@@ -14,7 +14,7 @@ use crate::{
         grand_review::{Finding, Findings, Reference, Told, operation},
         phases::mark_of,
         sorting::record::is_private,
-        table::{epic_for, one_line, project_of},
+        table::{epic_for, epic_mark, one_line, project_of},
     },
     redact_issue_text_outbound,
     review_engine::{
@@ -262,10 +262,10 @@ impl Operation {
         Ok(Some(Handed { findings, grouping }))
     }
 
-    /// The line by which the issue that tells `epic`'s harm is known.
+    /// The line by which the issue that tells `project` of `epic`'s harm is known.
     #[must_use]
-    pub fn marker(&self, epic: &str) -> String {
-        format!("{LEFT}{} in {epic} -->", self.number)
+    pub fn marker(&self, epic: &str, project: &str) -> String {
+        format!("{LEFT}{} in {} -->", self.number, epic_mark(epic, project))
     }
 
     /// Whether `text` is an issue that tells a harm which a lost review of `epic` left: one

@@ -672,7 +672,7 @@ mod by_reviewer_tests {
         for before in (63_000..65_500).step_by(20) {
             let text = format!("{} {token} {}", "é ".repeat(before / 3), "b ".repeat(5_000));
             let record = found(call("epic-security", WHOLE), &[&text]);
-            let why = record_comments(&record).expect_err("a secret");
+            let why = record_comments(&record, "acme/app").expect_err("a secret");
             assert!(why.contains("public form") && !why.contains(&token));
         }
     }

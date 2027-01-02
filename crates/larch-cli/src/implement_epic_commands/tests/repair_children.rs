@@ -27,7 +27,7 @@ mod repair_children_tests {
         repair_children::{Searched, entries, repaired_by, traced},
         resolution::Resolution,
         scheduler::{unfreed_blockers, unmet},
-        table::{MovedRow, StateTable, Step, StepState},
+        table::{MovedRow, StateTable, Step, StepState, epic_mark},
         withheld_words::{WHAT, WHAT_PRIVATE},
     };
     use larch_core::review_engine::subject::Severity;
@@ -431,6 +431,28 @@ mod repair_children_tests {
             let request = fs::read_to_string(request).expect("request");
             assert!(request.contains("C1-R1-F2. ") && !request.contains("C1-R1-F1. "));
             assert_eq!(rounds.step(1, 1).issue, Some(there));
+        }
+    }
+
+    /// The issue of a project that isn't the epic's names the epic by a digest, and is found
+    /// again by that.
+    #[test]
+    fn a_child_elsewhere_is_found_again_by_its_mark() {
+        for kind in KINDS {
+            let rounds = Rounds::new(kind, Vec::new(), some(1, 1, &[]));
+            let (n, before) = (names(kind), rounds.table());
+            let one = group(&format!("1 in {}", n.lib), 1, &[1], &["changes: a.rs:1-9"]);
+            rounds.answer(&[one]).expect("filed");
+            let created = rounds.created();
+            assert_eq!(created.len(), 1);
+            let mark = format!(" in {} -->", epic_mark(n.epic, n.lib));
+            assert!(created[0].contains(&mark) && !created[0].contains(n.epic));
+            rounds.lose(&before);
+            rounds.forget();
+            rounds.next().expect("found again");
+            assert_eq!(rounds.created().len(), 1);
+            let has = |it: &Step| !repaired_by(it).is_empty();
+            assert_eq!(rounds.table().steps.iter().filter(|it| has(it)).count(), 1);
         }
     }
 

@@ -124,7 +124,7 @@ async fn file_one(
         return Ok(vec![format!("kept {} {id} {issue}", older.round)]);
     }
     let project = project_of(pr).ok_or_else(|| format!("`{pr}` names no project"))?;
-    let marker = older.marker(&run.epic(), name);
+    let marker = older.marker((&run.epic(), project), name);
     let found = format!(
         "Found while {pr} was reviewed: older than that change, so not repaired there. The independent judge of the review's findings says:"
     );

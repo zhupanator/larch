@@ -987,9 +987,18 @@ were given, no settled text is copied: the driver words each finding anew for
 each project. A text that names another project or a file of its tree is
 refused, and so is evidence of any kind that doesn't name its own project. That
 check reads names. Whether the words give away more is left to the
-driver, whom the brief forbids it. A record names the epic, the project's own
+driver, whom the brief forbids it. A record has the project's own
 branches and commits, and names of defects such as `C1-R1-B002`, which say
 nothing by themselves.
+
+An epic's reference stands only in posts of the epic's own project. In any other
+one, and so everywhere for a group's epic on GitLab, a record of a review and the
+hidden mark of an issue have `epic-<16 hex digits>` in its place, the start of the
+SHA-256 of the lowercase reference (`epic_mark` in
+`crates/larch-core/src/implement_epic/table.rs`). That tells two epics apart and
+gives no name, though whoever guesses a reference can confirm it. larch puts the
+name back before it compares a record with a digest of it. What an earlier larch
+posted with the name is read as before, and isn't changed.
 
 A finding that is about security, or may be, is posted without any text of it,
 in a private project too. The wide test errs on that side: one word of the

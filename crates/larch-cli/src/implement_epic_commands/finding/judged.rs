@@ -378,7 +378,7 @@ async fn file_one(
         let word = if is_gone { "gone" } else { "kept" };
         return Ok(vec![format!("{word} {round} {id} {issue}")]);
     }
-    let marker = one.older.marker(&review.epic, &review.name);
+    let marker = one.older.marker((&review.epic, project), &review.name);
     if let Some(issue) = marked_issue(forge, &there.issues, &marker).await? {
         record_row(&review.rows, &mut rows, &one.older, &issue)?;
         return Ok(vec![format!("kept {round} {id} {issue}")]);

@@ -521,7 +521,9 @@ impl Round<'_> {
                 continue;
             }
             let line = settling::line(claims, round.settlement.as_ref());
-            log_once(self.run, self.step, &format!("{}: {line}", claims.place))?;
+            // The log itself names the step, and rewords a "round <n>" by protocol 2's kinds.
+            let line = format!("review {}: {line}", claims.place.round);
+            log_once(self.run, self.step, &line)?;
         }
         Ok(())
     }

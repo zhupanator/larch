@@ -1824,6 +1824,40 @@ none
         }
     }
 
+    /// What holds the rest of a note's issue ends with it when the harm becomes private.
+    #[test]
+    fn the_rest_of_a_note_that_became_private_ends_too() {
+        let mut script = Script::new();
+        script.wants = Box::new(|_, _| "");
+        let play = Play::new(ForgeKind::GitHub, script);
+        let n = play.names();
+        let play = play.harm("late-1-R1-B001", &[n.app], LOST);
+        let step = first_child(&play);
+        play.set(&step.name, StepState::Done, &[play.pr(n.app, 101)]);
+        let run = &play.epic.world.run;
+        let mut table = run.table().expect("table");
+        table
+            .steps
+            .push(Step::new("rest", StepKind::Issue, step.issue.as_deref()));
+        run.save_table(&table).expect("table");
+        let pr = play.pr(n.app, 102);
+        let forge = &play.epic.world.forge;
+        forge.add_change(&pr, "docs", HEAD);
+        play.set("rest", StepState::Agreed, std::slice::from_ref(&pr));
+        play.found("late-1-R1-B001", &[n.app], LOST);
+        let own = epic_snapshot::folder(run).join("@closing.late-2/outcome.json");
+        let text = fs::read_to_string(&own).expect("text");
+        let mut done: LateChecked = read("outcome.json", &text).expect("a check");
+        done.harms[0].private = true;
+        fs::write(own, write(&done).expect("text")).expect("outcome");
+        for _ in 0..2 {
+            play.job().expect("grand-resolve");
+        }
+        assert_eq!(forge.state().changes[&pr].state, ChangeState::Closed);
+        let table = run.table().expect("table");
+        assert_eq!(table.get("rest").expect("step").state, StepState::Dropped);
+    }
+
     /// One project's part is private and stays as it was written, while another child
     /// writes the other's note.
     #[test]

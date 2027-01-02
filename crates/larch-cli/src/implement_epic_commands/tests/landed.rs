@@ -863,6 +863,35 @@ pub(super) mod landed_tests {
             assert_eq!(target.seen, second);
             epic.verb("landed").expect("read again");
             assert_eq!(epic.landed(), landed);
+            // What was known of them stands when the PR's own commits are gone too.
+            let pr = epic.pr(app, 12);
+            let mut state = epic.looped.world.forge.state();
+            state.changes.get_mut(&pr).expect("the PR").head = "d".repeat(40);
+            drop(state);
+            epic.verb("landed").expect("read again");
+            let now = epic.landed();
+            assert_eq!(of(&now), of(&landed));
+        }
+    }
+
+    /// Two branches that ended at one commit are two targets when both are gone.
+    #[test]
+    fn two_branches_that_are_gone_at_one_commit_are_both_recorded() {
+        let epic = Epic::new(ForgeKind::GitHub);
+        let app = epic.app();
+        for (number, branch) in [(11, "one"), (12, "two")] {
+            epic.git(app, &["branch", branch]);
+            epic.open(app, number, branch, &[&[("a.txt", "a\n")]]);
+        }
+        let commit = epic.commit(app, "both", &[("a.txt", "a\n")]);
+        for number in [11, 12] {
+            epic.merged(app, number, &commit);
+        }
+        epic.save(vec![epic.step("one", StepKind::Issue, &[11, 12])]);
+        let landed = epic.record();
+        for branch in ["one", "two"] {
+            let target = landed.target(app, branch);
+            assert_eq!(target.map(|it| &it.seen), Some(&commit), "{branch}");
         }
     }
 

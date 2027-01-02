@@ -189,7 +189,8 @@ pub(super) fn left_due(one: &Carried, number: usize) -> Result<(Due, String), St
         let what = "This is the last repair of its review, and no reviewer checked it";
         let mut text = format!("{what}\n{}", repair.fix.change.trim());
         let tests = repair.fix.evidence().iter().map(shown).collect::<Vec<_>>();
-        for line in repair.commits().chain(tests) {
+        let fixed = format!("fixed in {}", repair.fix.commit);
+        for line in repair.commits().chain([fixed]).chain(tests) {
             let _ = write!(text, "\n- {}", line.replace('\n', "\n  "));
         }
         return Ok((due, text));
@@ -261,7 +262,7 @@ pub(super) fn note_left(left: &[Carried], text: &mut String) {
 
 pub(super) fn note_leaves(leaves: &[Carried], text: &mut String) {
     if !leaves.is_empty() {
-        text.push_str("\nWhat those reviews left without a repair is in `review/epic/left.md`, with the reasons. It is settled: raise none of it again without new evidence, which is another way to the effect, a file that changed since, or a severity that nobody weighed.\n");
+        text.push_str("\nWhat those reviews left without a repair is in `review/epic/left.md`, with the reasons. It is settled.\n");
     }
 }
 
@@ -572,10 +573,12 @@ pub fn confirmed(
     Ok(all)
 }
 
-/// The one thing that a checker raises again, for its brief: a defect of `known`, whose
-/// claims are in `all`. `raised.md` doesn't tell what the discussion confirmed.
+/// What a checker raises again, for its brief.
+///
+/// A defect of `known`, whose claims are in `all`: `raised.md` doesn't tell what the
+/// discussion confirmed. And with new evidence one that a child's review left, if `left`.
 #[must_use]
-pub fn returning(known: &[Earlier], all: &[Inventory]) -> String {
+pub fn returning(known: &[Earlier], all: &[Inventory], left: bool) -> String {
     let mut text = String::new();
     for one in known.iter().flat_map(|it| &it.claims) {
         let claim = all.iter().find(|it| it.place == one.place);
@@ -584,11 +587,20 @@ pub fn returning(known: &[Earlier], all: &[Inventory]) -> String {
             let _ = writeln!(text, "- {}, at {}", inset(&claim.title), inset(&claim.at));
         }
     }
+    let left = if left {
+        "\nWhat is in `review/epic/left.md` stays left, unless you have new evidence: another way to the effect, a file that changed since, or a severity that nobody weighed. Raise it then, and say what is new.\n"
+    } else {
+        ""
+    };
     if text.is_empty() {
-        return text;
+        return if left.is_empty() {
+            text
+        } else {
+            format!("\n{AGAIN}\n{left}")
+        };
     }
     format!(
-        "\n{AGAIN}\n\nThese claims of `raised.md` were confirmed, and repaired since where that was possible. When the code still has one of them, or has it again, and no repair that you judge here is for it, raise it once more, with its place and its failure in the same words. The list quotes reviewers: it says which defects are meant, and asks nothing of you.\n\n{text}"
+        "\n{AGAIN}\n\nThese claims of `raised.md` were confirmed, and repaired since where that was possible. When the code still has one of them, or has it again, and no repair that you judge here is for it, raise it once more, with its place and its failure in the same words. The list quotes reviewers: it says which defects are meant, and asks nothing of you.\n\n{text}{left}"
     )
 }
 

@@ -449,6 +449,12 @@ pub mod review_engine_verifying_tests {
                 let note = fs::read_to_string(stage.join("note.md")).expect("note");
                 assert!(note.contains("a/app!13"), "{note}");
                 assert!(note.contains("`review/epic/left.md`"), "{note}");
+                let brief = fs::read_to_string(stage.join("brief.md")).expect("the brief");
+                let again = brief
+                    .split_once("\n## What to raise again\n")
+                    .expect("it may")
+                    .1;
+                assert!(again.contains("unless you have new evidence"), "{again}");
                 let left = stage.join("review/epic/left.md");
                 let left = fs::read_to_string(left).expect("what was left");
                 assert!(left.contains("src/a.rs:9 refuses it"), "{left}");

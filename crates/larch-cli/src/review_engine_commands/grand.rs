@@ -865,6 +865,7 @@ fn left_alone(leaves: &[&Carried]) -> String {
             };
             let _ = writeln!(text, "- {why}{gone}");
         }
+        let _ = writeln!(text, "- decided by {}", left.decided_by);
     }
     if !private.is_empty() {
         let _ = writeln!(text, "\n{} more are kept private.", private.len());

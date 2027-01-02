@@ -1351,7 +1351,10 @@ After the list.
     }
 
     fn repair(cause: Cause) -> LastRepair {
-        let evidence = by_a_test();
+        let by = |test: &str| Evidence {
+            reference: test.to_owned(),
+            ..by_a_test().remove(0)
+        };
         LastRepair {
             due: Due {
                 cause,
@@ -1365,10 +1368,10 @@ After the list.
             fix: Fix {
                 commit: commit(2),
                 change: "the call".to_owned(),
-                failed: Shown::By(evidence.clone()),
-                cases: vec![evidence.clone()],
-                nearby: Shown::By(evidence.clone()),
-                recovery: Shown::By(evidence),
+                failed: Shown::By(vec![by("the failure")]),
+                cases: vec![vec![by("the example")]],
+                nearby: Shown::By(vec![by("the neighbours")]),
+                recovery: Shown::By(vec![by("the recovery")]),
                 elsewhere: "nowhere".to_owned(),
                 no_test: None,
                 left: None,

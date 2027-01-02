@@ -917,6 +917,7 @@ impl Handed {
                 let due = &repair.due;
                 let mut facts: Vec<String> = repair.commits().collect();
                 facts.extend([
+                    format!("fixed in {}", repair.fix.commit),
                     format!("failure: {}", due.failure),
                     format!("required: {}", due.required),
                 ]);

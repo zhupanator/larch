@@ -249,7 +249,9 @@ impl Merged<'_> {
             begin: &first,
             ..*calls
         };
-        let directions = returning(&known_defects(&earlier)?, &known) + &already_named(&noted);
+        let is_any_left = !(of.leaves.is_empty() && self.snapshot.gathered.leaves.is_empty());
+        let directions =
+            returning(&known_defects(&earlier)?, &known, is_any_left) + &already_named(&noted);
         let keeper = Keeper {
             root: self.records.root,
             subject: &of.place.subject,

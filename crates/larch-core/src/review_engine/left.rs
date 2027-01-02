@@ -180,11 +180,13 @@ impl Carried {
         })
     }
 
-    /// Whether the voices ended apart on it, as far as its words are there.
+    /// Whether the voices ended apart on it, as far as its words are there. One that fell
+    /// silent before the end is no side of it.
     #[must_use]
     pub fn is_split(&self) -> bool {
-        let mut said = self.said.iter().map(|it| it.verdict.side);
-        self.outcome != Settled::Left || said.any(|it| it != Side::Leave)
+        let end = self.said.last().map(|it| it.exchange);
+        let mut last = self.said.iter().filter(|it| Some(it.exchange) == end);
+        self.outcome != Settled::Left || last.any(|it| it.verdict.side != Side::Leave)
     }
 
     /// What goes on of `group`, which the voices left of `inventory` as `item`.

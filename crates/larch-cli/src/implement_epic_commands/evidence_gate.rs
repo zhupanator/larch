@@ -59,7 +59,7 @@ use larch_core::{
         left::{Cause, Left, Touched},
         record::Record as _,
         remainder::remainder,
-        repairs::{Failed, Push},
+        repairs::{Failed, OwnRun, Push},
         subject::{Commit, Digest, Place, Revision, Unit},
     },
 };
@@ -96,6 +96,9 @@ pub(super) trait Commits {
     /// Whether `base` is a commit that `head` stands on, and the target's or
     /// one of `others`, the other PRs' heads.
     fn stands_on(&self, base: &str, head: &str, others: &[&str]) -> Result<bool, String>;
+    /// The commits from `before` on to `now` that change something themselves, the oldest
+    /// first: none of the target's, and no merge that is what git makes of its parents.
+    fn made(&self, before: &str, now: &Revision) -> Result<Vec<String>, String>;
     /// Whether `head` makes the change of `before`.
     fn same(&self, before: &str, head: &str) -> Result<bool, String>;
     /// The commit the target is at, when `head` conflicts with it, or with
@@ -604,8 +607,11 @@ async fn accounted(
             let listed = confirming::has_lists(dir)?;
             let demanded = confirming::listed(dir)?;
             let named = |it: &Failed| {
-                let mut all = demanded.iter().map(|it| it.words.join(" "));
-                all.any(|words| it.names.contains(&words))
+                // The same words in another directory are another check.
+                it.run.as_ref().is_some_and(|ran| {
+                    let ran = (&ran.words, &ran.directory);
+                    demanded.iter().any(|it| (&it.words, &it.directory) == ran)
+                })
             };
             before.retain(|it| it.of.is_some() || !listed || named(it));
             for it in before {
@@ -1059,19 +1065,22 @@ impl Judge<'_> {
     }
 }
 
-/// Why `change` of a push that nobody reads any more isn't all its repairs': its head
-/// neither is a commit that an answer names nor makes the change of one.
+/// Why `change` of a push that nobody reads any more isn't all its repairs': it has commits
+/// that no answer names.
 fn unnamed(commits: &dyn Commits, push: &Push, change: &Touched) -> Result<Option<String>, String> {
-    let head = change.change.to.as_str();
-    for fix in push.repairs.commits() {
-        if fix == head || commits.holds(fix) && commits.same(fix, head)? {
-            return Ok(None);
-        }
-    }
-    Ok(Some(format!(
-        "{}: after the last round nobody reads what a repair doesn't name, and no answer names {head} or the same change: take back what isn't the repair's, or name its last commit, that of a further PR in full in `change`",
-        change.change.pr
-    )))
+    let of = &change.change;
+    let now = push.repairs.revisions.iter().find(|it| it.of == of.pr);
+    let now = now.ok_or_else(|| format!("{} has no revision in the record of a push", of.pr))?;
+    let named = push.repairs.commits();
+    let mut made = commits.made(of.from.as_str(), now)?;
+    made.retain(|it| !named.contains(&it.as_str()));
+    Ok((!made.is_empty()).then(|| {
+        format!(
+            "{}: after the last round nobody reads what a repair doesn't name, and no answer names {}: take back what isn't the repair's, and name in full in `change` each further commit of the repair, and each that was taken back with the one that did it",
+            of.pr,
+            made.join(", ")
+        )
+    }))
 }
 
 /// Whether a push made `change`, as its record says, between the revisions
@@ -1224,6 +1233,7 @@ fn failed(dir: &Path) -> Result<Vec<Failed>, String> {
         head,
         said: format!("the red CI ({})", names.join(", ")),
         names,
+        run: None,
     };
     let mut failed = Vec::new();
     for round in rounds_in(&names, "red-") {
@@ -1487,16 +1497,20 @@ fn failed_checks(dir: &Path) -> Result<Vec<Failed>, String> {
             CheckVerdict::Failed | CheckVerdict::Contradictory
         );
         let words = start.command.join(" ");
-        let place = start.subject.as_ref().map(|it| it.directory.as_str());
-        let place = place.filter(|it| !it.is_empty());
+        let directory = start.subject.map_or_else(String::new, |it| it.directory);
         (failed && counts).then(|| Failed {
             of: None,
             head: start.head,
-            said: place.map_or_else(
-                || format!("the failed check `{words}`"),
-                |place| format!("the failed check `{words}` in `{place}`"),
-            ),
+            said: if directory.is_empty() {
+                format!("the failed check `{words}`")
+            } else {
+                format!("the failed check `{words}` in `{directory}`")
+            },
             names: vec![words],
+            run: Some(OwnRun {
+                words: start.command,
+                directory,
+            }),
         })
     });
     Ok(failed.collect())
@@ -1696,6 +1710,16 @@ impl Commits for Clone {
             }
         }
         Ok(false)
+    }
+
+    fn made(&self, before: &str, now: &Revision) -> Result<Vec<String>, String> {
+        for it in [before, now.base.as_str(), now.head.as_str()] {
+            self.need(it)?;
+        }
+        let runner = programs::programs();
+        let clone = ReviewClone::new(&self.dir, &runner);
+        let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
+        runtime.block_on(clone.made(now.base.as_str(), before, now.head.as_str()))
     }
 
     fn same(&self, before: &str, head: &str) -> Result<bool, String> {

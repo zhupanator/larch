@@ -741,7 +741,7 @@ impl<'a> Table<'a> {
     }
 
     /// What `voice` says of `group` in `exchange`: in its separate verdict the gravest
-    /// of what it says of the claims.
+    /// of what it says of the claims, and as severe as any of them that it wouldn't leave.
     fn said(&self, voice: &Party, group: &[ClaimId], exchange: u32) -> Option<Said> {
         let claims = if exchange == 0 { group } else { &group[..1] };
         let words = claims.iter().filter_map(|claim| {
@@ -753,11 +753,17 @@ impl<'a> Table<'a> {
             let own = given.verdicts.items.iter().find(|it| it.claim == *claim)?;
             Some((&given.verdicts.call.reviewer, own))
         });
-        let (by, verdict) = words.max_by_key(|(_, it)| (it.side, it.grade))?;
+        let words: Vec<(&Party, &Verdict)> = words.collect();
+        let (by, own) = *words.iter().max_by_key(|(_, it)| (it.side, it.grade))?;
         let mut verdict = Verdict {
             claim: group[0].clone(),
-            ..verdict.clone()
+            ..own.clone()
         };
+        let graver = words.iter().map(|(_, it)| *it);
+        for one in graver.filter(|it| it.side != Side::Leave && it.grade > own.grade) {
+            verdict.grade = verdict.grade.max(one.grade);
+            let _ = write!(verdict.why, " And of {}: {}", one.claim, word(one));
+        }
         let beside = self.claims(group).iter().all(|it| it.beside.is_some());
         if beside && verdict.grade < Grade::Severe {
             // What lies beside the checked repairs starts nothing unless it is severe.

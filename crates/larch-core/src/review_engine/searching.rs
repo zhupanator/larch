@@ -265,11 +265,13 @@ impl Texts {
     }
 }
 
-/// The labelled parts of a finding, which none may leave out.
-const PARTS: [&str; 5] = [
+/// The labelled parts of a finding, in the order in which it is kept. None but
+/// [`RULES`] may be left out.
+const PARTS: [&str; 6] = [
     "Situation:",
     "Expected:",
     "Actual:",
+    RULES,
     "Assumption:",
     "Repair:",
 ];
@@ -277,7 +279,7 @@ const RULES: &str = "Rules:";
 const AT: &str = "at:";
 const OLDER: &str = "older:";
 const READ: &str = "read:";
-/// Begins the one line of an answer that is no review.
+/// Begins a line that makes an answer no review, wherever it stands outside a fence.
 const UNREAD: &str = "unread:";
 const NONE: &str = "result: none";
 
@@ -315,11 +317,7 @@ pub fn read_answer(
 ) -> Result<Findings, Fault> {
     let lines = about(answer, revisions)?;
     let fault = |why: &str| Fault::new(why.to_owned());
-    if lines[1..]
-        .iter()
-        .find(|it| !it.trim().is_empty())
-        .is_some_and(|it| it.starts_with(UNREAD))
-    {
+    if is_unread(&lines) {
         return Err(fault(
             "you could not read what you need to review the change",
         ));
@@ -337,7 +335,7 @@ pub fn read_answer(
         .ok_or_else(|| fault("no `read:` line names the files you read completely"))?;
     let (body, read) = body.split_at(read_at);
     let read = read_list(read);
-    if read.iter().all(|it| is_nothing(it)) {
+    if read.first().is_none_or(|it| is_nothing(it)) || !readable(&read).into_iter().any(is_file) {
         return Err(fault(
             "the `read:` line names no file, and who read nothing reviewed nothing",
         ));
@@ -407,16 +405,115 @@ pub fn read_answer(
     public(&findings)
 }
 
+/// Whether one of an answer's `lines` outside a fence says that what it needs could not be
+/// read. Such an answer is none, whatever else it says.
+pub(super) fn is_unread(lines: &[&str]) -> bool {
+    let fenced = balanced_fence_line_indices(lines);
+    let mut plain = (lines.iter().enumerate()).filter(|(at, _)| !fenced.contains(at));
+    plain.any(|(_, line)| behind(line, UNREAD).is_some())
+}
+
 fn heading(line: &str) -> Option<(usize, &str)> {
     let (number, title) = line.strip_prefix("### ")?.split_once('.')?;
     Some((number.parse().ok()?, title))
 }
 
+/// The words of `name` in a list of files, without what stands around each.
+fn words(name: &str) -> impl Iterator<Item = String> {
+    let plain = |it: &str| {
+        it.trim_matches(|it: char| !it.is_alphanumeric())
+            .to_lowercase()
+            .replace('\u{2019}', "'")
+    };
+    name.split_whitespace().map(plain)
+}
+
 /// Whether `name` in a list of files says that there is none.
 fn is_nothing(name: &str) -> bool {
-    let first = name.split_whitespace().next().unwrap_or_default();
-    let first = first.trim_matches(|it: char| !it.is_alphanumeric());
-    ["", "none", "nothing", "n/a", "no"].contains(&&*first.to_lowercase())
+    let first = words(name).next().unwrap_or_default();
+    ["", "none", "nothing", "n/a", "no", "0", "zero"].contains(&&*first)
+}
+
+/// Words by which an entry of a list of files says by themselves that one wasn't read.
+const FAILED: [&str; 8] = [
+    "unable",
+    "failed",
+    "unavailable",
+    "unreadable",
+    "inaccessible",
+    "missing",
+    "denied",
+    "unread",
+];
+/// Words by which one says it behind a `not`, `can't` or `no`.
+const UNDONE: [&str; 9] = [
+    "open",
+    "opened",
+    "read",
+    "found",
+    "exist",
+    "available",
+    "readable",
+    "accessible",
+    "such",
+];
+/// Words by which an entry says that it is about a part of what was read, or about the rest.
+const PARTLY: [&str; 9] = [
+    "whole",
+    "wholly",
+    "completely",
+    "fully",
+    "full",
+    "entirely",
+    "every",
+    "rest",
+    "other",
+];
+/// What has to be there for any search.
+const NEEDED: [&str; 4] = ["checkout", "clone", "repository", "worktree"];
+
+/// Whether a file's entry of these words says that it wasn't read.
+fn is_failure(words: &[String]) -> bool {
+    let is_no =
+        |it: &String| ["not", "no", "never", "cannot"].contains(&&**it) || it.ends_with("n't");
+    if words.iter().any(|it| PARTLY.contains(&&**it)) {
+        return false;
+    }
+    let denied = words.iter().skip_while(|it| !is_no(it));
+    words.iter().any(|it| FAILED.contains(&&**it))
+        || denied.skip(1).any(|it| UNDONE.contains(&&**it))
+}
+
+fn is_path(word: &str) -> bool {
+    word.contains(['/', '.'])
+}
+
+/// The entries of the list `read` that don't say that they weren't read. None where one
+/// says it of the whole checkout, and none of those behind one such as `could not open
+/// a.rs`, which goes on with them.
+pub(super) fn readable(read: &[String]) -> Vec<&str> {
+    let mut found = Vec::new();
+    for name in read {
+        let all: Vec<String> = words(name).collect();
+        if !is_failure(&all) {
+            found.push(name.as_str());
+        } else if !all.iter().any(|it| is_path(it)) {
+            // A longer one is a remark on how it was read.
+            if all.len() <= 8 && all.iter().any(|it| NEEDED.contains(&&**it)) {
+                return Vec::new();
+            }
+        } else if !all.first().is_some_and(|it| is_path(it)) {
+            break;
+        }
+    }
+    found
+}
+
+/// Whether `name` in a list of files names one: a path, or one word such as `Makefile`,
+/// which a note in brackets may follow.
+fn is_file(name: &str) -> bool {
+    let own = name.split_once(" (").map_or(name, |(own, _)| own);
+    !is_nothing(name) && (words(own).count() == 1 || words(name).any(|it| is_path(&it)))
 }
 
 /// The files of a `read:` line and of those below it.
@@ -446,9 +543,12 @@ struct Raised {
     title: String,
     at: String,
     older: Option<String>,
-    text: String,
-    /// What stands behind each of [`PARTS`], `None` where it is missing.
-    parts: [Option<bool>; PARTS.len()],
+    /// What stands before the first of [`PARTS`].
+    lead: String,
+    /// The text of each of [`PARTS`] with its label, empty where it is missing.
+    texts: [String; PARTS.len()],
+    /// Whether something stands behind the label of each.
+    filled: [bool; PARTS.len()],
     /// The part that the next lines go on.
     part: Option<usize>,
 }
@@ -459,15 +559,16 @@ impl Raised {
             title: title.trim().to_owned(),
             at: String::new(),
             older: None,
-            text: String::new(),
-            parts: [None; PARTS.len()],
+            lead: String::new(),
+            texts: Default::default(),
+            filled: [false; PARTS.len()],
             part: None,
         }
     }
 
     fn line(&mut self, mut line: &str, fenced: bool) {
         let labelled = |label: &str| behind(line, label).filter(|_| !fenced);
-        if self.text.is_empty() {
+        if self.lead.is_empty() && self.part.is_none() {
             if line.trim().is_empty() {
                 return;
             }
@@ -480,25 +581,23 @@ impl Raised {
                 return;
             }
         }
-        let filled = |text: &str| !text.trim().is_empty();
         let mut named = "";
         if let Some((part, rest)) =
             (PARTS.iter().enumerate()).find_map(|(part, label)| Some((part, labelled(label)?)))
         {
             self.part = Some(part);
-            self.parts[part] = Some(filled(rest));
             (named, line) = (PARTS[part], rest);
-        } else if let Some(rest) = labelled(RULES) {
-            self.part = None;
-            (named, line) = (RULES, rest);
-        } else if let Some(part) = self.part
-            && filled(line)
-        {
-            self.parts[part] = Some(true);
         }
-        self.text.push_str(named);
-        self.text.push_str(line);
-        self.text.push('\n');
+        let text = match self.part {
+            Some(part) => {
+                self.filled[part] |= !line.trim().is_empty();
+                &mut self.texts[part]
+            }
+            None => &mut self.lead,
+        };
+        text.push_str(named);
+        text.push_str(line);
+        text.push('\n');
     }
 
     /// What a finding must have and this one hasn't.
@@ -507,7 +606,7 @@ impl Raised {
         if self.at.is_empty() {
             lacking.push("names no place (`at:`)".to_owned());
         }
-        let gone = (PARTS.iter().zip(&self.parts)).filter(|(_, there)| **there != Some(true));
+        let gone = (PARTS.iter().zip(&self.filled)).filter(|(it, there)| !**there && **it != RULES);
         let gone: Vec<String> = gone.map(|(label, _)| format!("`{label}`")).collect();
         if !gone.is_empty() {
             lacking.push(format!("has no {}", gone.join(", ")));
@@ -521,7 +620,8 @@ impl Raised {
             title: self.title,
             at: self.at,
             older: self.older,
-            text: self.text.trim().to_owned(),
+            // In one order, whatever its finder's: what fails is told from it by its labels.
+            text: (self.lead + &self.texts.concat()).trim().to_owned(),
         }
     }
 }

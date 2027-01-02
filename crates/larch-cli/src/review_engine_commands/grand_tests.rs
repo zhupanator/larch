@@ -20,6 +20,7 @@ pub mod review_engine_grand_tests {
                 map::{Interface, Judged, Kind, Map, inventory},
                 place, renamed,
             },
+            forge::Comment,
             grand_result::{Count, GrandResult, owed},
         },
         review_engine::{
@@ -397,6 +398,7 @@ pub mod review_engine_grand_tests {
             later: Vec::new(),
             told: Vec::new(),
             touches: Vec::new(),
+            closed: Vec::new(),
             missing: Vec::new(),
         }
     }
@@ -1014,6 +1016,16 @@ pub mod review_engine_grand_tests {
             step: Some("s1".to_owned()),
             what: Handed::Named("unread:q3".to_owned()),
         }];
+        let source = snapshot.gathered.sources[0].clone();
+        snapshot.gathered.sources[0] = source.commented(vec![Comment {
+            id: "1".to_owned(),
+            author: "operator".to_owned(),
+            author_id: "7".to_owned(),
+            trusted: true,
+            body: "One copy.".to_owned(),
+            created_at: "2026-01-01".to_owned(),
+            system: false,
+        }]);
         let files = material(&snapshot, &map, &BTreeMap::new()).expect("files");
         let own = files.iter().find(|(name, _)| name == "epic/carried.json");
         assert!(own.is_some_and(|(_, text)| text.contains("unread:q3")));
@@ -1025,6 +1037,7 @@ pub mod review_engine_grand_tests {
             epic.map(|(name, _)| &**name),
             Some("epic/sources/a~app+1.md")
         );
+        assert!(epic.is_some_and(|(_, text)| text.contains("One copy.")));
     }
 
     /// Nothing is launched once the caller lets nothing begin.

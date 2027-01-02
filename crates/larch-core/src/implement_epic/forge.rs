@@ -353,7 +353,8 @@ pub struct ChangeText {
 }
 
 /// A comment as read.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Comment {
     pub id: String,
     pub author: String,
@@ -1073,6 +1074,7 @@ pub enum SquashPolicy {
 
 /// A repository's merge settings.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // Each is an answer of the forge of its own.
 pub struct RepoSettings {
     pub default_branch: String,
     /// The methods the repository allows. On GitLab the project's merge
@@ -1088,6 +1090,9 @@ pub struct RepoSettings {
     /// The forge says that anyone can read its issues and PRs. GitLab can
     /// keep a single issue to the members: [`Issue::members_only`].
     pub public_items: bool,
+    /// The forge says that whoever can read its PRs can read its issues. GitLab can keep
+    /// the issues of a project to its members.
+    pub open_issues: bool,
 }
 
 /// The run of a merge queue that failed: its page and its failed checks, none where the

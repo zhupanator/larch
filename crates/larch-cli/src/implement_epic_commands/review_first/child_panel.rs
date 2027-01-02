@@ -31,6 +31,7 @@ use crate::{
         named_step,
         outage::Waiting,
         read_file,
+        readers::reads_review,
         repair_children::reviewed_in_private,
         review_cli::{
             call_environment,
@@ -605,7 +606,7 @@ impl<'a> Round<'a> {
         with_forge(&self.run.epic(), async |forge, pace| {
             let post = async || {
                 let private = reviewed_in_private(forge, self.run, (&table, step)).await?;
-                let shown = if private {
+                let shown = if private || !reads_review(forge, self.run, (step, &prs), pr).await? {
                     Shown::NamesAlone
                 } else {
                     Shown::ToReaders

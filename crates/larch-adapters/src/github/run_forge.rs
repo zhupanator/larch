@@ -3827,6 +3827,7 @@ impl GitHubRunForge<'_> {
             squash,
             public_files: value.get("private").and_then(Value::as_bool) == Some(false),
             public_items: value.get("private").and_then(Value::as_bool) == Some(false),
+            open_issues: true,
         })
     }
 

@@ -958,6 +958,31 @@ mod red_round_tests {
         outputs
     }
 
+    /// B228: what is printed while other jobs still run names whole paths too.
+    #[test]
+    fn an_open_red_round_names_files_that_its_caller_can_open() {
+        for kind in FORGES {
+            let red = Red::new(kind);
+            others(&red, "none");
+            let slow = job(20, "slow", CheckState::Running);
+            red.at(RED, vec![failed(13, "go"), failed(14, "jest"), slow]);
+            let open = red.red(3, RED);
+            assert_eq!(open.code, 3, "{:?}", open.lines);
+            let named = open.lines.iter();
+            let named = named.filter_map(|it| it.split_once(" lines of the output in "));
+            let files: Vec<&str> = named
+                .map(|(_, rest)| rest.split_once(": ").expect("its end").0)
+                .collect();
+            assert!(!files.is_empty(), "{:?}", open.lines);
+            for file in files {
+                assert!(
+                    Path::new(file).is_absolute() && Path::new(file).is_file(),
+                    "{file}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_tests_of_other_languages_are_all_in_files_that_the_findings_name() {
         for kind in FORGES {

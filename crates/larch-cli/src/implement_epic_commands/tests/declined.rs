@@ -511,6 +511,7 @@ mod declined_tests {
             ("git push origin HEAD:one", "git push origin HEAD:two"),
             ("`git add \"a  b\"`", "`git add \"a b\"`"),
             ("`curl -H \"A: x\" u`", "`curl -H \"A: y\" u`"),
+            ("`git add \"a   (1)\"`", "`git add \"a   (2)\"`"),
         ] {
             for (said, counts) in [(other, false), (call, true)] {
                 let (host, name) = asked_again(call);
@@ -546,6 +547,28 @@ mod declined_tests {
             host.next();
             assert!(!is_given_up(&host), "{is_recorded}");
         }
+    }
+
+    /// B217: a hand-back that can't be read any more shows nothing of the calls.
+    #[test]
+    fn a_damaged_hand_back_settles_no_declined_call() {
+        let (host, name) = asked_again("git push origin x");
+        host.started(&name, "id-a", "a own");
+        escalates_call(&host, "a", "git push origin x");
+        host.record("a");
+        let kept = host.looped.dir().join("declined.tsv");
+        let before = fs::read_to_string(&kept).expect("records");
+        assert!(
+            before.contains("\tback\t") || before.contains("back\t"),
+            "{before}"
+        );
+        fs::write(host.step_dir("a").join("handback.md"), "damaged").expect("hand-back");
+        host.next();
+        let after = fs::read_to_string(&kept).expect("records");
+        assert!(
+            before.lines().all(|line| after.contains(line)),
+            "{before}{after}"
+        );
     }
 
     /// The owner of `step` hands back that its push was declined.

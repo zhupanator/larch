@@ -792,7 +792,7 @@ mod one_owner_tests {
     /// it is another step's.
     #[test]
     fn an_owner_is_shown_each_pr_that_the_review_was_given() {
-        for kind in KINDS {
+        for (kind, has_head) in KINDS.into_iter().flat_map(|it| [(it, true), (it, false)]) {
             let (n, head) = (names(kind), "b".repeat(40));
             let host = begun(kind, "wakes");
             let [listed, read, others] = [7, 8, 9].map(|it| format!("{}{}{it}", n.app, n.change));
@@ -801,7 +801,7 @@ mod one_owner_tests {
             }
             host.row("a", |row| {
                 row.mr = vec![listed.clone()];
-                row.head = vec![head.clone()];
+                row.head = Vec::from_iter(has_head.then(|| head.clone()));
             });
             let mut table = host.run.table().expect("table");
             let mut b = Step::new("b", StepKind::Issue, Some(&format!("{}#3", n.app)));

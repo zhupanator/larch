@@ -224,6 +224,8 @@ mod handle_tests {
                 &["step", "--handle", handle, "give-up", "s2"][..],
                 &["step", "give-up", "s2", "--handle", handle],
                 &["set", "--handle", handle, "s2", "note=x"],
+                &["round-post", "--handle", handle, "--answered", "q1"],
+                &["round-post", "--handle", handle, "--answered=q1"],
             ] {
                 refused_call(&world, call, "is the session's to run");
             }

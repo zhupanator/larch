@@ -1257,7 +1257,7 @@ impl Lander<'_> {
             }
             Err(stop) if matches!(stop.kind, CiStopKind::Unstarted | CiStopKind::Unread) => {
                 if stop.kind == CiStopKind::Unstarted {
-                    self.red.push(format!("unstarted {pr} {}", stop.shown));
+                    self.red.push(format!("{UNSTARTED}{pr} {}", stop.shown));
                 }
                 return Ok(Some(Next::Done(Some(Landing::Blocked(stop.why)))));
             }
@@ -3273,9 +3273,12 @@ pub(super) fn unstarted(output: &str) -> Option<String> {
         .map(|shown| hex_lower(&Sha256::digest(shown)))
 }
 
+/// What the line of a landing begins with that says what CI waited for in vain.
+const UNSTARTED: &str = "unstarted ";
+
 /// The line that names the PR, its head, its target and the evidence.
 fn unstarted_line(output: &str) -> Option<&str> {
-    output.lines().find(|line| line.starts_with("unstarted "))
+    output.lines().find(|line| line.starts_with(UNSTARTED))
 }
 
 /// What the operator is asked about CI that never started for `why`, once an

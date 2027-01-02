@@ -585,29 +585,17 @@ pub(super) async fn known_prs(
     let dir = run.step_dir(&row.name)?;
     let files = round_inputs::verified(forge, run, &row.name, &dir, &[]).await?;
     let mut all = round_inputs::complete(forge, run, &row.name, &dir, &files).await?;
-    let mut named = row.mr.clone();
+    let mut named = Vec::new();
     if let Some(text) = read_optional_text(&dir.join(TRANSFER_FILE))? {
-        named.extend(Transfer::parse(&text)?.prs);
+        let prs = Transfer::parse(&text)?.prs;
+        let of = (row.name.as_str(), dir.as_path(), &files);
+        named.extend(round_inputs::beside(forge, run, of, (prs, false)).await?);
     }
-    for pr in reviewed(run, &dir, &row.name)? {
-        if all.contains(&pr) || named.contains(&pr) {
-            continue;
-        }
-        // The review has what its call was given: another step's review can have it too, and
-        // nothing may show it to be this step's.
-        for other in run.table()?.steps.iter().filter(|it| it.name != row.name) {
-            let theirs = run.dir.join("steps").join(&other.name);
-            if round_inputs::reviewed(&theirs, &other.name)?.contains(&pr) {
-                return Err(round_inputs::claimed_by_both(&row.name, &pr, &other.name));
-            }
-        }
-        let change = forge.read_change(&pr).await;
-        let change = change.map_err(|error| format!("cannot read {pr}: {error}"))?;
-        let foreign = round_inputs::foreign(forge, run, &row.name, &dir, &files, &change).await?;
-        if foreign.is_none() {
-            named.push(pr);
-        }
-    }
+    // The review has what its call was given, which may be nobody's.
+    let mut given = round_inputs::reviewed(&dir)?;
+    given.retain(|pr| !all.contains(pr) && !named.contains(pr));
+    let of = (row.name.as_str(), dir.as_path(), &files);
+    named.extend(round_inputs::beside(forge, run, of, (given, true)).await?);
     for pr in named {
         if !all.contains(&pr) {
             all.push(pr);
@@ -620,8 +608,8 @@ pub(super) async fn known_prs(
 /// its rounds' records.
 fn reviewed(run: &Run, dir: &Path, step: &str) -> Result<Vec<String>, String> {
     let mut prs = Vec::new();
-    for pr in round_inputs::reviewed(dir, step)? {
-        if !round_inputs::is_anothers(run, step, &pr)? {
+    for pr in round_inputs::reviewed(dir)? {
+        if round_inputs::taken(run, step, &pr)?.is_none() {
             prs.push(pr);
         }
     }

@@ -989,7 +989,8 @@ pub(super) fn at_current_heads(
     let unready = is_listed
         && step.state == StepState::Doing
         && step.head.is_empty()
-        && round_under_way(&names).is_none();
+        && round_under_way(&names).is_none()
+        && super::round_inputs::reviewed(dir)?.is_empty();
     if step.mr.is_empty() || unready {
         return Ok(step);
     }

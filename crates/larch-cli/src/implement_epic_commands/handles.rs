@@ -557,7 +557,9 @@ fn stands_for(
             .get_positionals()
             .any(|argument| argument.get_id() == "step")
     };
-    if step.is_some() && (brief::STATE_VERBS.contains(&verb) || by_place()) {
+    // It settles the question about a post, which an owner's own post never does.
+    let settles = verb == "round-post" && gives("--answered");
+    if step.is_some() && (brief::STATE_VERBS.contains(&verb) || settles || by_place()) {
         return Err(format!("{verb} is the session's to run, by its own handle"));
     }
     let step_dir = |step: &str| record.run.join("steps").join(step);

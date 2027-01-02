@@ -95,7 +95,6 @@ impl Driver<'_> {
             }
             Err(why) if of == Of::Known => {
                 let mut lines = self.whole(step, &dir, of, true, Vec::new())?;
-                self.went_through(step, of, &lines)?;
                 lines.push(format!("refused {why}"));
                 lines
             }

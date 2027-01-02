@@ -565,7 +565,18 @@ pub(super) async fn red_until(
             "open: {} still to end, so no push repairs round {round} yet",
             now.running.len()
         )];
-        lines.extend(now.short(&whole(&file)).lines().map(str::to_owned));
+        let mut shown = now.short(&whole(&file));
+        let parts = now.logged().flat_map(|job| &job.unread);
+        let names: BTreeSet<&String> = (parts.filter_map(|part| part.whole.as_ref()))
+            .filter_map(|it| match it {
+                Whole::File { name, .. } => Some(name),
+                Whole::Lost => None,
+            })
+            .collect();
+        for name in names {
+            shown = shown.replace(&format!(" in {name}"), &format!(" in {}", whole(name)));
+        }
+        lines.extend(shown.lines().map(str::to_owned));
         lines.extend(gone(dir, &now));
         return Ok(Outcome::with_code(lines, OPEN));
     }

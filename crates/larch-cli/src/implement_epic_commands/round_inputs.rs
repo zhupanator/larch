@@ -15,21 +15,17 @@ use super::{
     round_files::{self, check_pr},
     write_atomic,
 };
-use crate::review_engine_commands::{child_rounds::folder, driving::written, keeping::INPUTS};
-use larch_core::{
-    implement_epic::{
-        checks::Files,
-        forge::{ChangeRequest, ChangeState, FailureKind, RunForge},
-        inputs::{self, Inputs},
-        landing::holds,
-        read_evidence,
-        reviewed::{list_round, reviewer_file},
-        rounds,
-        staging::is_full_id,
-        step_panel,
-        table::{Step, project_of},
-    },
-    review_engine::{fixed::Fixed, rounds::ROUNDS, subject::Unit},
+use larch_core::implement_epic::{
+    checks::Files,
+    forge::{ChangeRequest, ChangeState, FailureKind, RunForge},
+    inputs::{self, Inputs},
+    landing::holds,
+    read_evidence,
+    reviewed::{list_round, reviewer_file},
+    rounds,
+    staging::is_full_id,
+    step_panel,
+    table::{Step, project_of},
 };
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -195,7 +191,7 @@ pub(super) fn last_read(dir: &Path, step: &str) -> Result<Vec<String>, String> {
     let mut prs = inputs::records(step, &files)
         .max_by_key(|record| record.round)
         .map_or_default(|record| record.references());
-    for pr in reviewed(dir, step)? {
+    for pr in reviewed(dir)? {
         if !prs.contains(&pr) {
             prs.push(pr);
         }
@@ -203,23 +199,43 @@ pub(super) fn last_read(dir: &Path, step: &str) -> Result<Vec<String>, String> {
     Ok(prs)
 }
 
-/// The PRs that the rounds of the review of `step` in `dir` were given.
+/// The PRs that the rounds of the review in `dir` were given.
 ///
 /// # Errors
-/// Inputs that can't be read, or that are of another step.
-pub(super) fn reviewed(dir: &Path, step: &str) -> Result<Vec<String>, String> {
-    let mut prs = Vec::new();
-    for round in 1..=ROUNDS {
-        let path = folder(dir, round).join(INPUTS);
-        let Some(fixed) = written::<Fixed>(&path)? else {
-            continue;
-        };
-        if !matches!(&fixed.place.unit, Unit::Child { step: of } if of == step) {
-            return Err(format!("{}: it is of another step", path.display()));
+/// Inputs that can't be read.
+pub(super) fn reviewed(dir: &Path) -> Result<Vec<String>, String> {
+    let rounds = child_inputs::rounds(dir)?;
+    Ok(rounds.iter().flat_map(|(_, fixed)| fixed.prs()).collect())
+}
+
+/// Those of `prs`, which a record names beside the [`complete`] set, that are `step`'s: none
+/// that another step's row has, and, where `must_show`, none that nothing shows to be its own.
+///
+/// # Errors
+/// A PR two steps claim, and a file or a forge read that fails.
+pub(super) async fn beside(
+    forge: &dyn RunForge,
+    run: &Run,
+    (step, dir, files): (&str, &Path, &Files),
+    (prs, must_show): (Vec<String>, bool),
+) -> Result<Vec<String>, String> {
+    let mut own = Vec::new();
+    for pr in prs {
+        match owner(run, step, &pr)? {
+            Owner::Own => {}
+            Owner::Other(_) => continue,
+            Owner::Both(other) => return Err(claimed_by_both(step, &pr, &other)),
         }
-        prs.extend(fixed.prs());
+        if must_show {
+            let change = forge.read_change(&pr).await;
+            let change = change.map_err(|error| format!("cannot read {pr}: {error}"))?;
+            if !shown(forge, run, step, dir, files, &change).await? {
+                continue;
+            }
+        }
+        own.push(pr);
     }
-    Ok(prs)
+    Ok(own)
 }
 
 /// Refuse a PR nothing but the call says is the step's: neither the table, an
@@ -293,14 +309,6 @@ fn owner(run: &Run, step: &str, pr: &String) -> Result<Owner, String> {
     })
 }
 
-/// Whether `pr` is another step's than `step`, by the table and the rounds' records.
-///
-/// # Errors
-/// As [`owner`].
-pub(super) fn is_anothers(run: &Run, step: &str, pr: &String) -> Result<bool, String> {
-    Ok(!matches!(owner(run, step, pr)?, Owner::Own))
-}
-
 /// Whether a record of `step`'s rounds names `pr`.
 fn records_name(run: &Run, step: &str, pr: &String) -> Result<bool, String> {
     let dir = run.dir.join("steps").join(step);
@@ -343,7 +351,7 @@ fn owned_by(step: &str, pr: &str, other: &str) -> String {
     format!("{pr} is not shown to be step {step}'s: it is step {other}'s")
 }
 
-pub(super) fn claimed_by_both(step: &str, pr: &str, other: &str) -> String {
+fn claimed_by_both(step: &str, pr: &str, other: &str) -> String {
     format!("{pr} is not shown to be step {step}'s alone: step {other}'s records name it too")
 }
 

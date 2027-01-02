@@ -257,10 +257,11 @@ impl Round<'_> {
         if let Some(answers) = answers {
             let (told, known) = informed(&answers)?;
             // The list that it was first asked with stays: its answer is to that one.
-            let known = match text(&self.dir.join(KNOWN))? {
+            let dir = folder(&self.dir, self.place.round);
+            let known = match text(&dir.join(KNOWN))? {
                 Some(asked) => asked,
                 None if hands.works => {
-                    keep(&self.dir, KNOWN, known.as_bytes())?;
+                    keep(&dir, KNOWN, known.as_bytes())?;
                     known
                 }
                 None => known,

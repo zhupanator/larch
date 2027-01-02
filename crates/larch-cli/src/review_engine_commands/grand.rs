@@ -844,7 +844,8 @@ const LEFT_ALONE: &str = "epic/left.md";
 /// review that told of something about security it has the number alone.
 fn left_alone(leaves: &[&Carried]) -> String {
     let mut text = String::from("# Left without a repair\n");
-    let (private, shown): (Vec<_>, Vec<_>) = leaves.iter().partition(|it| is_kept_private(&it.id));
+    let (private, shown): (Vec<&Carried>, Vec<&Carried>) =
+        leaves.iter().partition(|it| is_kept_private(&it.id));
     for one in shown {
         let Handed::Disagreement(left) = &one.what else {
             continue;

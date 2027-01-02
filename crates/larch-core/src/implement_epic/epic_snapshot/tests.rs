@@ -1503,6 +1503,22 @@ After the list.
         assert!(!carried[0].is_about_words());
     }
 
+    /// A check of this alone has the commits too, and the test that its author names.
+    fn a_check_is_told(what: Handed, facts: &[String], commits: &str) {
+        let one = Carried {
+            id: ItemId::new("s1.last-repair.7b-1").expect("an id"),
+            step: Some("s1".to_owned()),
+            prs: Vec::new(),
+            what,
+            demands: None,
+        };
+        let (_, told) = left_due(&one, 1).expect("a condition");
+        assert!(told.contains(commits), "{told}");
+        for shown in &facts[facts.len() - 4..] {
+            assert!(told.contains(shown), "{shown}: {told}");
+        }
+    }
+
     #[test]
     fn what_a_review_left_is_carried_by_name() {
         let repaired = Settled::Repair {
@@ -1571,19 +1587,7 @@ After the list.
             commit(2)
         );
         assert_eq!(facts[0], both);
-        // A check of this alone has them too, and the test that its author names.
-        let one = Carried {
-            id: ItemId::new("s1.last-repair.7b-1").expect("an id"),
-            step: Some("s1".to_owned()),
-            prs: Vec::new(),
-            what: handed,
-            demands: None,
-        };
-        let (_, told) = left_due(&one, 1).expect("a condition");
-        assert!(told.contains(&both), "{told}");
-        for shown in &facts[facts.len() - 4..] {
-            assert!(told.contains(shown), "{shown}: {told}");
-        }
+        a_check_is_told(handed, &facts, &both);
         assert!(facts.contains(&"test a test: it passes".to_owned()));
         let ids = |left: &Left| -> Vec<String> {
             let items = carried_from(left).expect("items");

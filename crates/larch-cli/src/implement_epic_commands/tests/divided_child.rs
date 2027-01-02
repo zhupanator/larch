@@ -122,6 +122,8 @@ mod divided_child_tests {
             let (child, _, head) = of(&LARGE);
             let kept = child.step_dir().join("review-1/known.md");
             if let Some(had) = had {
+                let dir = kept.parent().expect("a folder");
+                fs::create_dir_all(dir).expect("the review's folder");
                 fs::write(&kept, had).expect("the list");
             }
             let known = Arc::new(Mutex::new(Vec::new()));

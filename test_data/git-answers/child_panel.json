@@ -1641,6 +1641,18 @@
       "arguments": [
         "diff",
         "--no-ext-diff",
+        "e6181f1ec5242680992647f2461b4aac417d95c8",
+        "84c92e2bed7f2706e8ff18b646c00b095ffd2cb1",
+        "--",
+        ":(top,literal)src/guard.rs"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/src/guard.rs b/src/guard.rs\ndeleted file mode 100644\nindex ebbcf0f..0000000\n--- a/src/guard.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-fn guard() {}\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
         "e6b4def32a10820a9ff5fc831cdda0c41825ca6a",
         "377ee435429fd44ccd81e38bdf8e8a737f699018"
       ],

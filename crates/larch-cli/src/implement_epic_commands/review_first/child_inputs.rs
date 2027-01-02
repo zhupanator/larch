@@ -11,6 +11,7 @@ use super::{
         ReviewFirstArgs, Run, all_file_names,
         cleaning::clones_dir,
         clone::Git,
+        merge_target::REMOTE,
         read_file,
         recovering::earlier_dirs,
         review_cli::{ReviewClone, context},
@@ -514,7 +515,17 @@ fn left_at(own: &Own, head: &Commit) -> Result<Commit, String> {
         id(&there).map_err(|error| failed(&error))?,
         id(head).map_err(|error| failed(&error))?,
     );
-    let base = (repository.merge_base(&there, &head)).map_err(|error| failed(&error))?;
+    let mut base = (repository.merge_base(&there, &head)).map_err(|error| failed(&error))?;
+    // `merge-target` brings the target in by a ref of its own, and leaves this one behind.
+    if own.source == own.project
+        && let Ok(brought) = commit(dir, &format!("refs/remotes/{REMOTE}/{target}"))
+    {
+        let brought = id(&brought).map_err(|error| failed(&error))?;
+        let other = (repository.merge_base(&brought, &head)).map_err(|error| failed(&error))?;
+        if (repository.is_ancestor(&base, &other)).map_err(|error| failed(&error))? {
+            base = other;
+        }
+    }
     Commit::new(&base.to_hex())
 }
 
@@ -1123,6 +1134,25 @@ pub fn by_name<T: DeserializeOwned>(file: &Path) -> Result<BTreeMap<String, T>, 
         .map_err(|error| format!("{}: {error}", file.display()))
 }
 
+/// The record of what has to stay in the PRs' texts after round `round`, and which of its
+/// `pushes` came after that record: where no check follows the text is kept once more, with
+/// the first repair, else the round's own check has read it.
+///
+/// # Errors
+/// It can't be read.
+pub fn described_after<'a>(
+    step_dir: &Path,
+    round: u8,
+    pushes: &'a [Push],
+) -> Result<(PathBuf, &'a [Push]), String> {
+    let after = folder(step_dir, round).join(DESCRIBED_LAST);
+    Ok(if text(&after)?.is_some() {
+        (after, pushes.get(1..).unwrap_or_default())
+    } else {
+        (folder(step_dir, round - 1).join(DESCRIBED), pushes)
+    })
+}
+
 /// Which of the PRs `now`, each with its title and description, lost a repair that is in
 /// them alone, as the name of a guideline's exception, and that a check read until round
 /// `last`. Each other change of a description is its owner's. `pushes` came after that
@@ -1139,13 +1169,7 @@ pub fn unsaid(
     if last.round < 2 {
         return Ok(None);
     }
-    // Where no check follows the text is kept once more, with the first repair.
-    let after = folder(step_dir, last.round).join(DESCRIBED_LAST);
-    let (file, pushes) = if text(&after)?.is_some() {
-        (after, pushes.get(1..).unwrap_or_default())
-    } else {
-        (folder(step_dir, last.round - 1).join(DESCRIBED), pushes)
-    };
+    let (file, pushes) = described_after(step_dir, last.round, pushes)?;
     let dir = file.parent().unwrap_or(step_dir);
     let read: BTreeMap<String, Described> = by_name(&file)?;
     for (pr, now) in now {

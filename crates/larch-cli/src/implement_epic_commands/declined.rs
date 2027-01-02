@@ -430,9 +430,20 @@ pub(super) fn told(run: &Run) -> Result<Vec<String>, String> {
 ///
 /// # Errors
 /// As [`open`].
-pub(super) fn binding(run: &Run) -> Result<Vec<String>, String> {
+fn binding(run: &Run) -> Result<Vec<String>, String> {
     let words = open(run)?.into_iter().map(|one| one.words);
     Ok(words.filter(|words| words != "-").collect())
+}
+
+/// The lines that tell them to an agent in its turn.
+///
+/// # Errors
+/// As [`open`].
+pub(super) fn notes(run: &Run) -> Result<Vec<String>, String> {
+    let note = |words| {
+        format!("note the operator's words bind you, and nothing public may have them: {words}")
+    };
+    Ok(binding(run)?.into_iter().map(note).collect())
 }
 
 /// What a brief says of them, but for a reviewer CLI, which acts on nothing.

@@ -738,6 +738,23 @@ mod grand_resolution_tests {
     }
 
     /// Freeze cycle 1 of an epic of two projects in `folder`, with its map.
+    /// Keep `snapshot` and its map in the folder `cycle`, whose texts are its `own`.
+    fn write_cycle(cycle: &Path, snapshot: &Snapshot, own: impl Fn(&str) -> String) {
+        let text = write(snapshot).expect("text");
+        let id = Digest::of(&text);
+        fs::write(cycle.join("snapshot.json"), text).expect("snapshot");
+        fs::write(cycle.join("snapshot.id"), format!("{id}\n")).expect("id");
+        let judged = own(&judged(snapshot, &id, Status::Satisfied));
+        // The driver put into the map what a later comment on the epic decided.
+        let mut judged: Judged = serde_json::from_str(&judged).expect("answers");
+        let mut all = judged.ledger.obligations.iter_mut();
+        let exit = all.find(|it| it.id.ends_with("exit-1")).expect("the exit");
+        exit.requirement.push_str(DECIDED);
+        let judged = serde_json::to_string(&judged).expect("answers");
+        let map = judged_map(&judged, snapshot, &id, &cycle.join("trees")).expect("a map");
+        fs::write(cycle.join(MAP), write(&map).expect("text")).expect("map");
+    }
+
     fn freeze(folder: &Path, n: &Names) -> Snapshot {
         let (snapshot, _) = frozen(folder);
         let own = |text: &str| {
@@ -763,19 +780,7 @@ mod grand_resolution_tests {
         fs::rename(its, trees.join(lib.tree())).expect("the other tree");
         snapshot.revisions.push(lib);
         "One".clone_into(&mut snapshot.gathered.changes[0].description);
-        let text = write(&snapshot).expect("text");
-        let id = Digest::of(&text);
-        fs::write(cycle.join("snapshot.json"), text).expect("snapshot");
-        fs::write(cycle.join("snapshot.id"), format!("{id}\n")).expect("id");
-        let judged = own(&judged(&snapshot, &id, Status::Satisfied));
-        // The driver put into the map what a later comment on the epic decided.
-        let mut judged: Judged = serde_json::from_str(&judged).expect("answers");
-        let mut all = judged.ledger.obligations.iter_mut();
-        let exit = all.find(|it| it.id.ends_with("exit-1")).expect("the exit");
-        exit.requirement.push_str(DECIDED);
-        let judged = serde_json::to_string(&judged).expect("answers");
-        let map = judged_map(&judged, &snapshot, &id, &trees).expect("a map");
-        fs::write(cycle.join(MAP), write(&map).expect("text")).expect("map");
+        write_cycle(&cycle, &snapshot, own);
         let again: Snapshot = {
             let text = fs::read_to_string(cycle.join("snapshot.json")).expect("text");
             read("snapshot.json", &text).expect("a snapshot")
@@ -2215,14 +2220,7 @@ none
     fn is_alone(play: &mut Play) {
         play.snapshot.revisions.truncate(1);
         let cycle = epic_snapshot::cycle_dir(&play.epic.world.run, 1);
-        let text = write(&play.snapshot).expect("text");
-        let id = Digest::of(&text);
-        fs::write(cycle.join("snapshot.json"), text).expect("snapshot");
-        fs::write(cycle.join("snapshot.id"), format!("{id}\n")).expect("id");
-        let judged = judged(&play.snapshot, &id, Status::Satisfied);
-        let map = judged_map(&judged, &play.snapshot, &id, &cycle.join("trees"));
-        let map = write(&map.expect("a map")).expect("text");
-        fs::write(cycle.join(MAP), map).expect("map");
+        write_cycle(&cycle, &play.snapshot, str::to_owned);
     }
 
     /// The epic can go into another project while a check runs, which reads that one too.

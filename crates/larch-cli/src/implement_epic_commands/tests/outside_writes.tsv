@@ -83,6 +83,7 @@ op	post_comment	write
 op	post_note	write
 op	project_by_id	read
 op	project_key	read
+op	queue_red	read
 op	queued	read
 op	ran_on_push	read
 op	read_auto_merge	read

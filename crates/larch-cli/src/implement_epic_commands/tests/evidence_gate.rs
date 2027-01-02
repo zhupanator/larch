@@ -45,7 +45,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
             forge::{ChangeState, ForgeKind, MergeResult, RunForge},
             handback::{remainder::LEFT_TSV, short},
             identity::{ObjectSource, Target},
-            landing::SentMerge,
+            landing::{SentAs, SentMerge},
             requests::{Cause as HandedFor, Request},
             table::{Review, StateTable, Step, StepKind, StepState},
             unreviewed,
@@ -1416,7 +1416,7 @@ pub(in crate::implement_epic_commands::tests) mod evidence_gate_tests {
                 pr: step.pr.clone(),
                 head: sha('a'),
                 agreed: sha('a'),
-                queue: false,
+                how: SentAs::Merge,
                 at: 0,
             };
             fs::write(step.dir().join(MERGE_SENT), sent.line()).expect("sent");

@@ -64,6 +64,7 @@ use larch_core::{
         call::{CallId, Duty},
         conversation::{ATTEMPTS, Launched},
         examined::DESCRIPTIONS,
+        ledger::Status,
         localizing::{Audience, as_name},
         panel::Panel,
         remedies::{Choice, Inventory, Landed, Open, Question, Weighed, chosen, plans},
@@ -808,17 +809,24 @@ impl Job<'_> {
         self.records().dir(place)
     }
 
-    /// The epic's exit criteria: id and text.
+    /// The epic's exit criteria: id and text. The text is that of the map, which has what a
+    /// later comment decided. A criterion that no longer applies is none.
     fn criteria(&self) -> Vec<(String, String)> {
         let own = self.snapshot.criteria.iter();
         let own = own.filter(|it| it.source == self.epic);
         let text = |it: &Criterion| {
-            let source = self.snapshot.gathered.sources.iter();
-            let source = source.filter(|one| one.reference == it.source);
-            let body = source.map(|one| epic_snapshot::lines_of(&one.body, it));
-            (it.id.clone(), body.collect::<String>())
+            let rows = self.map.requirements.iter();
+            let ids: Vec<&String> = (rows.filter(|row| row.criteria.contains(&it.id)))
+                .map(|row| &row.id)
+                .collect();
+            let all = self.map.ledger.obligations.iter();
+            let all = all.filter(|one| one.status != Status::NotApplicable);
+            let demanded: Vec<&str> = (all.filter(|one| ids.contains(&&one.id)))
+                .map(|one| one.requirement.as_str())
+                .collect();
+            (!demanded.is_empty()).then(|| (it.id.clone(), demanded.join("; ")))
         };
-        own.map(text).collect()
+        own.filter_map(text).collect()
     }
 
     fn projects(&self) -> Vec<String> {

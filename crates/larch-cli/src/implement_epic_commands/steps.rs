@@ -38,7 +38,7 @@ use larch_core::implement_epic::{
     reports, rounds, scheduler, settle as tally, shared_notes, skill_step,
     split::{self, marked, split_issue_marker},
     step_panel,
-    sync::NotChild,
+    sync::{NotChild, SIGNATURE},
     table::{
         MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, list, one_line,
         project_of, reference_parts, reference_step, render_list,
@@ -387,7 +387,7 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
         }
         let commit = change.merge_commit.unwrap_or_else(|| "-".to_owned());
         Some(format!(
-            "Done already by {pr} (merge commit {commit}); step `{name}` of the epic records it."
+            "Done already by {pr} (merge commit {commit}); step `{name}` of the epic records it. {SIGNATURE}"
         ))
     } else {
         None
@@ -636,7 +636,7 @@ pub(super) async fn publish_done(
     if !status.is_closed() {
         lines.push(write_status(forge, &issue, status).await);
     }
-    let text = format!("{text} (/implement-epic)");
+    let text = format!("{text} {SIGNATURE}");
     post_comment_once(forge, &issue, &text).await?;
     if status.is_closed() {
         lines.push(write_status(forge, &issue, status).await);

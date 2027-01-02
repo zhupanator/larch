@@ -1923,16 +1923,13 @@ pub(super) fn queue_behind(path: &std::path::Path, line: &str) -> std::io::Resul
     append_in_place(path, line.as_bytes())
 }
 
-/// How a comment about the plan begins.
-const PLAN_CHANGED: &str = "The /implement-epic plan changed:\n\n";
-
 /// The end of `queued` that no comment on `epic` tells: a comment whose answer
 /// was lost may be there, and what was queued behind it since is not in it.
 async fn untold(forge: &dyn RunForge, epic: &str, queued: &str) -> Result<String, String> {
     let account = (forge.current_user().await).map_err(|error| error.to_string())?;
     let comments = (forge.comments(epic).await).map_err(|error| error.to_string())?;
     let is_told = |lines: &str| {
-        let body = format!("{PLAN_CHANGED}{lines}");
+        let body = format!("{}{lines}", sync::PLAN_CHANGED);
         (comments.iter())
             .any(|own| own.author == account.login && is_public_comment_of(&own.body, &body))
     };
@@ -1978,7 +1975,7 @@ async fn plan_note(
         let _ = std::fs::remove_file(&path);
         return Ok(format!("plan {rows} unchanged"));
     }
-    let body = format!("{PLAN_CHANGED}{note}");
+    let body = format!("{}{note}", sync::PLAN_CHANGED);
     match forge.post_comment(epic, &body).await {
         Ok(_) => {
             let _ = std::fs::remove_file(&path);
@@ -2067,7 +2064,8 @@ pub async fn sync_children(forge: &dyn RunForge, run: &Run) -> Result<Vec<String
         match closer {
             Some(Closer::Change(pr)) => {
                 let text = format!(
-                    "Reopened: {pr} closed this issue through a closing keyword, but step `{step}` of the epic is {state}."
+                    "Reopened: {pr} closed this issue through a closing keyword, but step `{step}` of the epic is {state}. {}",
+                    sync::SIGNATURE
                 );
                 post_comment_once(forge, issue, &text).await?;
                 let wanted = larch_core::implement_epic::ops::shared_status(&table, issue);
@@ -2319,8 +2317,9 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
         _ => "-".to_owned(),
     };
     let text = format!(
-        "Reopened on the operator's word: step {step} of the epic is {}; it was closed by {login}.",
-        row.state
+        "Reopened on the operator's word: step {step} of the epic is {}; it was closed by {login}. {}",
+        row.state,
+        sync::SIGNATURE
     );
     // Read before the comment, so a list that can't be read writes nothing.
     question_reads(run)?;

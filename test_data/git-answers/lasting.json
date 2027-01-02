@@ -388,6 +388,16 @@
         "diff",
         "--no-ext-diff",
         "26e3127882202eb0b26004ac460d392d2db90065",
+        "7235f396b95e48895ab570d6ce59efa473a0f6c6"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/lib/b131.ex b/lib/b131.ex\nnew file mode 100644\nindex 0000000..961f173\n--- /dev/null\n+++ b/lib/b131.ex\n@@ -0,0 +1,3 @@\n+defmodule b131 do\n+  def run, do: :ok\n+end\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "26e3127882202eb0b26004ac460d392d2db90065",
         "7235f396b95e48895ab570d6ce59efa473a0f6c6",
         "--",
         ":(top,literal)lib/b131.ex"

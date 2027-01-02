@@ -9,7 +9,7 @@ mod epic_snapshot_tests {
         implement_epic::{
             epic_check::left_harms,
             landed::{How, Paths},
-            sorting::record::is_on,
+            sorting::record::{is_in_one_file, is_on},
             table::StepKind,
         },
         review_engine::{
@@ -1438,6 +1438,23 @@ After the list.
             ("cuts of it", "", false),
         ] {
             assert_eq!(is_on(&changed, at, &[said]), is_it, "{at} {said}");
+        }
+        for (one, other, is_it) in [
+            ("src/a.rs:1", "`src/a.rs`:30-32", true),
+            ("src/a.rs:1, src/b.rs:2", "src/b.rs", true),
+            ("src/a.rs:1", "src/a.rss:1", false),
+            (
+                "app/[[...slug]]/page.tsx:24",
+                "app/[[...slug]]/page.tsx:30",
+                true,
+            ),
+            ("src/page (1).tsx:4", "src/page (1).tsx:9", true),
+            ("the rule in Makefile", "the text in src/a.rs", false),
+            ("Makefile", "a~app@main/Makefile:3", true),
+            ("a~app@main/src/a.rs:1", "a~lib@main/src/a.rs:1", false),
+            ("a~app@main/src/a.rs:1", "a~app@old/src/a.rs:7", true),
+        ] {
+            assert_eq!(is_in_one_file(one, other), is_it, "{one} {other}");
         }
         // A check that finds it unmet hands on what was shown too.
         let verdict = Checked {

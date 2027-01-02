@@ -9,6 +9,7 @@ use super::{
     covering::Covered,
     driving::{answered, load, save, text},
     grand::{CARRIED, Discovered, Discovering, Held, handed_on},
+    local_findings::withheld,
     searching::{Asked, Ends, Searched, architecture_files, first_call, one, rule_files, together},
     settling::{Begin, at_once},
 };
@@ -23,7 +24,7 @@ use larch_core::{
             Answered, Assigned, Assignments, Kind, ask_nearest, coverage, earlier, known,
             read_nearest,
         },
-        sorting::record::{is_in_one_file, is_on, told_in_private},
+        sorting::record::{is_in_one_file, is_on},
     },
     review_engine::{
         call::CallId,
@@ -132,29 +133,20 @@ fn on_private(snapshot: &Snapshot, answer: &Findings) -> Vec<StillFails> {
     all
 }
 
-/// The findings of `answer` in a file where an `earlier` round found something private
-/// that stood: whoever isn't shown that can't say that it is the same.
+/// The findings of `answer` in the file of a claim that is [`withheld`].
 fn on_withheld(earlier: &[Inventory], answer: &Findings) -> Result<Vec<StillFails>, String> {
     let mut all = Vec::new();
-    for round in earlier {
-        let routed = round.routed()?;
-        let stood = routed.repair.iter().chain(&routed.file);
-        let stood: BTreeSet<_> = stood.flat_map(|it| &it.claims).collect();
-        for claim in (round.claims.iter()).filter(|it| stood.contains(&it.id)) {
-            if !told_in_private(round, [&claim.id]) {
-                continue;
-            }
-            let item = kept_private(&ItemId::new(claim.id.as_str())?)?;
-            for (finding, one) in (1..).zip(&answer.findings) {
-                if is_in_one_file(&claim.at, &one.at) {
-                    all.push(StillFails {
-                        call: answer.call.clone(),
-                        finding,
-                        item: item.clone(),
-                        settled: false,
-                        kept: true,
-                    });
-                }
+    for claim in withheld(earlier)? {
+        let item = kept_private(&ItemId::new(claim.id.as_str())?)?;
+        for (finding, one) in (1..).zip(&answer.findings) {
+            if is_in_one_file(&claim.at, &one.at) {
+                all.push(StillFails {
+                    call: answer.call.clone(),
+                    finding,
+                    item: item.clone(),
+                    settled: false,
+                    kept: true,
+                });
             }
         }
     }

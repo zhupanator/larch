@@ -504,9 +504,41 @@ fn files(at: &str) -> impl Iterator<Item = String> {
 }
 
 /// Whether the places `one` and `other` of two claims name the same file.
+///
+/// A path can have any character. Cut at its spaces it has the same parts in both.
 #[must_use]
 pub fn is_in_one_file(one: &str, other: &str) -> bool {
-    files(one).any(|it| files(other).any(|other| it == other))
+    let others = paths(other);
+    paths(one).iter().any(|(project, path)| {
+        let is_it = |(of, it): &(Option<String>, String)| {
+            it == path && (project.is_none() || of.is_none() || project == of)
+        };
+        others.iter().any(is_it)
+    })
+}
+
+/// The paths that the place `at` names, each with its project where that is told. One at
+/// the root can have a name like any word: alone it is a place.
+fn paths(at: &str) -> Vec<(Option<String>, String)> {
+    let at = at.replace('`', "");
+    let mut all = Vec::new();
+    for part in at.split([',', ';']).map(str::trim) {
+        let is_alone = !part.contains(char::is_whitespace);
+        for word in part.split_whitespace() {
+            let project = project_in(word);
+            let inside = project.as_ref().and_then(|_| word.split_once('/'));
+            let path = inside.map_or(word, |(_, path)| path);
+            let is_line =
+                |(at, _): &(usize, _)| path[at + 1..].starts_with(|it: char| it.is_ascii_digit());
+            let line = path.match_indices(':').find(is_line).map(|it| it.0);
+            let path = path[..line.unwrap_or(path.len())].trim_start_matches("./");
+            let path = path.trim_end_matches([':', '.']);
+            if !path.is_empty() && (is_alone || line.is_some() || path.contains(['/', '.'])) {
+                all.push((project, path.to_owned()));
+            }
+        }
+    }
+    all
 }
 
 /// Whether a finding `at` a place, of which `said` tells, is on `item`, as far as its

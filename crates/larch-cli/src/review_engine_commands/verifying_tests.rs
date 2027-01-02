@@ -110,8 +110,12 @@ pub mod review_engine_verifying_tests {
 
     impl Cycle {
         fn new() -> Self {
+            Self::settled_by(&agrees)
+        }
+
+        fn settled_by(says: &Says<'_>) -> Self {
             let epic = Epic::mapped();
-            let stand = epic.goes((&[], ledger()), &alone, &agrees);
+            let stand = epic.goes((&[], ledger()), &alone, says);
             let Ok(Stand::Done(result)) = stand else {
                 panic!("{stand:?}");
             };
@@ -468,6 +472,24 @@ pub mod review_engine_verifying_tests {
             _ => agrees(call, stage),
         });
         assert!(done.harms[0].private);
+    }
+
+    /// So is one in the file of a private defect of an earlier round.
+    #[test]
+    fn a_check_that_lands_beside_a_private_defect_is_private() {
+        let word = "repair | moderate | src/a.rs:1 shows an attacker the credential";
+        let cycle = Cycle::settled_by(&|call, stage| says_of_all(call, stage, word));
+        let done = cycle.late_to_the_end(&|call, stage| match call.duty {
+            Duty::Check => checks(stage, |_| true, LOCK),
+            _ => agrees(call, stage),
+        });
+        assert!(done.harms[0].private);
+        let other = Cycle::new();
+        let done = other.late_to_the_end(&|call, stage| match call.duty {
+            Duty::Check => checks(stage, |_| true, LOCK),
+            _ => agrees(call, stage),
+        });
+        assert!(!done.harms[0].private);
     }
 
     /// A late PR undoes a repair that held. Nobody judges the defect again, and it is

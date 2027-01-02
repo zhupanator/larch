@@ -391,7 +391,7 @@ pub(super) mod lift_carry_tests {
             // Nobody knows yet what a review that hasn't ended comes to, and nothing is
             // kept that would say no later.
             let why = carried(&world.run.dir, &pr, &repos.from, &to).expect_err("no review");
-            assert!(why.to_string().contains("nobody has reviewed it"), "{why}");
+            assert!(why.contains("nobody has reviewed it"), "{why}");
             assert!(!dir.join("carry-1.txt").exists());
             let read = if is_read { &to } else { &repos.from };
             reviewed_clean(&world, "s1", &[(&pr, read)]);

@@ -2292,10 +2292,9 @@ pub mod child_review_tests {
             let run = child.run.dir.display().to_string();
             let words = ["file-older", "--run", &run];
             let told = verb(&words).expect("file-older").lines;
-            // Nobody here knows what its reviewers read.
-            assert!(told[0].starts_with("s1 word 1 B001: "), "{told:?}");
-            assert_eq!(open(), ["s1 1 B001"]);
-            assert_eq!(forge.state().issues.len(), before);
+            assert!(told[0].starts_with("s1 filed\t"), "{told:?}");
+            assert_eq!(open(), [""; 0]);
+            assert_eq!(forge.state().issues.len(), before + 1);
         }
     }
 

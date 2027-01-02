@@ -40,6 +40,7 @@ pub fn file_name(round: u32, part: usize) -> String {
 }
 
 /// The file that holds `left`, cut into as many parts as its comments need.
+///
 /// Whatever is secret is taken out of record and text alike, so it is posted as
 /// it stands. In the record a name stays what it is, however much it looks like a key.
 ///

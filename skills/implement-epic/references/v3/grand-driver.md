@@ -121,7 +121,7 @@ Below it write what a reader who knows only that project needs:
 - `required`: what has to hold in this project. All its projects' results together meet the settled condition whole.
 - `case`: one case to cover, one line for each.
 - `proof`: what tells a real repair from a superficial one, shown in this project alone.
-- `evidence`: at least one piece, from this project only. In an epic of several projects each piece names the project's tree, or an issue or a PR of the project, whatever its kind: `test acme~app@main/tests/pages.rs:12: <what it shows>`.
+- `evidence`: at least one piece, from this project only. In an epic of several projects, and where the epic's own issue is in another one, each piece names the project's tree, or an issue or a PR of the project, whatever its kind: `test acme~app@main/tests/pages.rs:12: <what it shows>`.
 - `repair`: this project's part of the settled repair. Where no repair is possible, say why, as far as this project may know it.
 
 Keep the severity, the condition and the repair as they were settled. You divide them, and decide nothing again. An answer that names another project is refused.

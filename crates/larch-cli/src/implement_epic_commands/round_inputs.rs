@@ -10,6 +10,7 @@ use super::{
     posting,
     publishing::{Destination, establish, reserved},
     read_optional_file,
+    recovering::earlier_dirs,
     review_first::child_inputs,
     round_files::{self, check_pr},
     write_atomic,
@@ -267,12 +268,17 @@ fn owner(run: &Run, step: &str, pr: &String) -> Result<Owner, String> {
 fn records_name(run: &Run, step: &str, pr: &String) -> Result<bool, String> {
     let dir = run.dir.join("steps").join(step);
     let files = trusted(&dir)?;
-    Ok(
-        inputs::records(step, &files).any(|record| record.references().contains(pr))
-            || child_inputs::rounds(&dir)?
-                .iter()
-                .any(|(_, fixed)| fixed.prs().contains(pr)),
-    )
+    if inputs::records(step, &files).any(|record| record.references().contains(pr)) {
+        return Ok(true);
+    }
+    // A run before this one may have begun the review, and no call took it over yet.
+    for dir in std::iter::once(dir).chain(earlier_dirs(run, step)?) {
+        let rounds = child_inputs::rounds(&dir)?;
+        if rounds.iter().any(|(_, fixed)| fixed.prs().contains(pr)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Refuse `pr` while a record carried into `step`'s directory names it: until

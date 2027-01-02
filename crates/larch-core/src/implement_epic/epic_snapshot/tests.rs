@@ -1315,7 +1315,7 @@ After the list.
                 to: commit(2),
                 digest: Digest::of("it"),
             },
-            paths: vec!["src/b.rs".to_owned()],
+            paths: vec!["src/b.rs".to_owned(), "Makefile".to_owned()],
             equivalent: false,
         }];
         let changed = of(changed);
@@ -1324,6 +1324,8 @@ After the list.
             ("a~app@main/src/b.rs:4", "", true),
             ("src/c.rs:4", "", false),
             ("src/c.rs:4", "as s1.q3 tells", true),
+            ("Makefile:8", "", true),
+            ("Dockerfile:8", "", false),
         ] {
             assert_eq!(is_on(&changed, at, &[said]), is_it, "{at} {said}");
         }
@@ -1406,6 +1408,7 @@ After the list.
         let code = piece(EvidenceKind::Code, "a~app@src/a.rs:3");
         let test = piece(EvidenceKind::Test, "a~app@tests/a.rs:3");
         let no_test = piece(EvidenceKind::Test, "none");
+        let by_name = piece(EvidenceKind::Test, "none::round_trip");
         let told = piece(EvidenceKind::Contract, "epic/changes/a~app+3.md:1");
         for failure in [
             "the renderer truncates the PR body",
@@ -1415,6 +1418,7 @@ After the list.
             for (evidence, is_it) in [
                 (&code, false),
                 (&test, false),
+                (&by_name, false),
                 (&no_test, true),
                 (&told, true),
             ] {

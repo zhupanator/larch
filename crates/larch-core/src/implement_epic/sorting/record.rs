@@ -527,9 +527,13 @@ fn named_files(text: &str) -> impl Iterator<Item = String> {
     words.filter_map(|word| {
         let inside = project_in(word).and_then(|_| word.split_once('/'));
         let path = inside.map_or(word, |(_, path)| path);
-        let path = path.split(':').next()?.trim_start_matches("./");
+        let mut parts = path.split(':');
+        let path = parts.next()?.trim_start_matches("./");
         let path = path.trim_end_matches('.');
-        path.contains(['/', '.']).then(|| path.to_owned())
+        let has_line = parts
+            .next()
+            .is_some_and(|it| it.starts_with(|c: char| c.is_ascii_digit()));
+        (has_line || path.contains(['/', '.'])).then(|| path.to_owned())
     })
 }
 

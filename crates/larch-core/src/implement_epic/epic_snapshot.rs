@@ -936,8 +936,8 @@ impl Carried {
         let evidence = self.what.facts();
         let is_of_code = |line: &str| {
             ["code ", "test "].iter().any(|kind| {
-                line.strip_prefix(kind)
-                    .is_some_and(|it| it.split(':').next() != Some(NONE))
+                let rest = line.strip_prefix(kind);
+                rest.is_some_and(|it| it.split(": ").next() != Some(NONE))
             })
         };
         if evidence.iter().flat_map(|it| it.lines()).any(is_of_code) {

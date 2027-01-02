@@ -313,7 +313,11 @@ mod repair_children_tests {
         ] {
             let mut one = finding(&at, 1);
             let why = format!("It fails in `{path}/steps/b2/a.rs`, line 4, see /tmp/app.sock.");
-            (one.told.as_mut().expect("told").fell_short).push(FellShort { cycle: 1, why });
+            (one.told.as_mut().expect("told").fell_short).push(FellShort {
+                cycle: 1,
+                why,
+                untold: false,
+            });
             let repaired = Repaired {
                 epic: EPIC,
                 waits: Waits::default(),

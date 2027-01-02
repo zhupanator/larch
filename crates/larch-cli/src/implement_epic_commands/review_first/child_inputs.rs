@@ -543,7 +543,7 @@ async fn merged(forge: &dyn RunForge, fixed: &Fixed, all: &[Own]) -> Result<Vec<
 }
 
 /// The mark of inputs whose texts and commits are being made again.
-const AGAIN: &str = "inputs-again";
+pub const AGAIN: &str = "inputs-again";
 
 /// Fix the inputs of the round `place`, of what is checked out in the owner's
 /// clones now. Nothing of the round is asked before. Those that are `known` came back
@@ -619,10 +619,15 @@ pub async fn fix(
         .map(|(stood, touched)| rule_files(&copy, stood, touched))
         .collect::<Result<Vec<_>, String>>()?;
     let texts_dir = dir.join(TEXTS);
+    let mut kept_texts = kept(&texts_dir, &texts)?;
+    if let Some(known) = known {
+        // Its issue can name others by now, and the answers are of those it named then.
+        kept_texts.retain(|it| it.name != context::ISSUES || known.texts.contains(it));
+    }
     let fixed = Fixed {
         place: place.clone(),
         changes: known.map_or(changes, |it| it.changes.clone()),
-        texts: kept(&texts_dir, &texts)?,
+        texts: kept_texts,
         rules: kept(&texts_dir.join(RULES), &named(rules))?,
     };
     save(&dir, INPUTS, &fixed)?;

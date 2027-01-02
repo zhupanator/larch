@@ -19,7 +19,11 @@ pub mod child_review_tests {
         readers::{Readers, reads_review},
         red_round,
         review_cli::sorting::UNCERTAIN_EXIT,
-        review_first::{dispatch::NO_JOB, older_waiting},
+        review_first::{
+            child_inputs::{self, AGAIN},
+            dispatch::NO_JOB,
+            older_waiting,
+        },
         round_files, round_inputs,
     };
     use crate::review_engine_commands::confirming::told_in_private;
@@ -1655,7 +1659,7 @@ pub mod child_review_tests {
                 let app = names(kind).app;
                 let mut state = child.looped.world.forge.state();
                 let settings = state.settings.get_mut(app).expect("project");
-                (settings.public_files, settings.public_items) = (true, false);
+                (settings.public_items, settings.open_issues) = (false, false);
                 drop(state);
             }
             let table = child.run.table().expect("table");
@@ -1667,6 +1671,43 @@ pub mod child_review_tests {
                 &pr,
             ));
             assert_eq!(shown, Ok(false), "{kind:?}, {is_lost}");
+        }
+    }
+
+    /// A round that is fixed again after its commits are lost keeps what its reviewers
+    /// were given: where the issue names others by now, nobody knows it any more.
+    #[test]
+    fn a_round_fixed_again_is_not_of_other_issues() {
+        for kind in KINDS {
+            let (child, pr) = Child::on(kind).opened(TEXT);
+            let table = child.run.table().expect("table");
+            let (step, prs) = (&table.steps[0], [pr.clone()]);
+            let given = || child_inputs::given(&child.step_dir()).expect("read");
+            let was = given().expect("a list");
+            let again = child.step_dir().join("review-1").join(AGAIN);
+            fs::write(&again, "").expect("the mark");
+            child.first();
+            assert!(!again.exists());
+            assert_eq!(given(), Some(was));
+            let n = names(kind);
+            let forge = &child.looped.world.forge;
+            let other = format!("{}#99", n.app);
+            forge.add_issue(&other, "Limits", "Its limits.\n");
+            let issue = step.issue.clone().expect("an issue");
+            let mut state = forge.state();
+            let issue = state.issues.get_mut(&issue).expect("its issue");
+            issue.body = format!("After {other}.\n");
+            drop(state);
+            // The second time nothing is as the first round was given it either.
+            for _ in 0..2 {
+                fs::remove_file(child.step_dir().join("context-1.json")).expect("the cache");
+                fs::write(&again, "").expect("the mark");
+                child.first();
+                assert!(!again.exists());
+                assert_eq!(given(), None);
+            }
+            let shown = block_on(reads_review(&**forge, &child.run, (step, &prs), &pr));
+            assert_eq!(shown, Ok(false));
         }
     }
 

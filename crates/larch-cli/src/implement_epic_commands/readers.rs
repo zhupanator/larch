@@ -91,7 +91,7 @@ impl<'a> Readers<'a> {
             return *open;
         }
         let settings = self.forge.settings(project).await;
-        let open = settings.is_ok_and(|it| !it.public_files || it.public_items);
+        let open = settings.is_ok_and(|it| it.open_issues);
         self.asked.insert(name, open);
         open
     }

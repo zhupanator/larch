@@ -202,6 +202,8 @@ pub struct Past {
     pub settlement: Settlement,
     pub claims: Inventory,
     given: Vec<Given>,
+    /// Whether it was given something that not everyone can read.
+    is_closed: bool,
     /// The earlier defects that its discussion was shown.
     pub shown: Vec<Earlier>,
     pub verified: Option<Verified>,
@@ -291,14 +293,23 @@ pub fn past(rounds: &[Before<'_>]) -> Result<Vec<Past>, String> {
                 one.go_on_as(&was);
             }
         }
-        let checks = all.iter().filter_map(|it| it.verified.as_ref());
-        let checks: Vec<&Verified> = checks.chain(&verified).collect();
-        let told = (&checks[..], &held.discussion.closed[..]);
-        fell_short::tell(&mut own, (&settlement, &claims), &known, told);
+        let is_closed = !held.discussion.closed.is_empty();
+        // A check reads what an earlier one said too.
+        let mut untold = false;
+        let mut checks: Vec<(&Verified, bool)> = Vec::new();
+        let now = (verified.as_ref(), is_closed);
+        for (check, is_closed) in
+            (all.iter().map(|it| (it.verified.as_ref(), it.is_closed))).chain([now])
+        {
+            untold |= is_closed;
+            checks.extend(check.map(|it| (it, untold)));
+        }
+        fell_short::tell(&mut own, (&settlement, &claims), &known, &checks);
         all.push(Past {
             settlement,
             claims,
             given,
+            is_closed,
             shown: renamed(&held.discussion.earlier, moves)?,
             verified,
             back,

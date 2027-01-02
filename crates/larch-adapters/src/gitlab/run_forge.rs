@@ -2270,6 +2270,13 @@ fn public_items(project: &larch_core::gitlab::GitLabProject) -> bool {
             .all(|level| level.as_deref() == Some("enabled"))
 }
 
+/// Whether GitLab says that whoever can read the project's merge requests can read its
+/// issues: in a private project both are for its members.
+fn open_issues(project: &larch_core::gitlab::GitLabProject) -> bool {
+    project.visibility.as_deref() == Some("private")
+        || project.issues_access_level.as_deref() == Some("enabled")
+}
+
 /// The merge methods a project's merge method allows.
 #[must_use]
 pub fn project_methods(method: &GitLabMergeMethod) -> Vec<MergeMethod> {
@@ -3452,6 +3459,7 @@ impl GitLabRunForge<'_> {
             squash: squash_policy(settings.squash_option.as_ref()),
             public_files: public_files(&settings),
             public_items: public_items(&settings),
+            open_issues: open_issues(&settings),
         })
     }
 

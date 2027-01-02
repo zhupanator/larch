@@ -79,6 +79,32 @@ pub fn rename_project(text: &str, from: &str, to: &str) -> String {
     renamed
 }
 
+/// The record `text`, which is JSON, with its values that name `from` named of `to`.
+///
+/// Such a value is `from`, an issue or change of it, or a branch of it that has no change
+/// yet, and nothing else. What the record quotes stays as it was: a digest may be of it.
+#[must_use]
+pub fn rename_values(text: &str, from: &str, to: &str) -> String {
+    let quoted = format!("\"{from}");
+    let mut renamed = String::with_capacity(text.len());
+    let mut at = 0;
+    for (start, _) in text.match_indices(&quoted) {
+        let rest = &text[start + quoted.len()..];
+        let end = match rest.as_bytes().first() {
+            Some(b'#' | b'!') => rest[1..].trim_start_matches(|it: char| it.is_ascii_digit()),
+            Some(b'@') => &rest[within_string(rest)..],
+            _ => rest,
+        };
+        if end.starts_with('"') && !text[..start].ends_with('\\') {
+            renamed.push_str(&text[at..=start]);
+            renamed.push_str(to);
+            at = start + quoted.len();
+        }
+    }
+    renamed.push_str(&text[at..]);
+    renamed
+}
+
 const fn in_name(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
 }
@@ -109,9 +135,21 @@ fn ends(after: &str) -> bool {
     }
 }
 
+/// The length of `text`, which is within a JSON string, up to the end of that.
+fn within_string(text: &str) -> usize {
+    let mut is_escaped = false;
+    text.bytes()
+        .position(|it| {
+            let ends = it == b'"' && !is_escaped;
+            is_escaped = it == b'\\' && !is_escaped;
+            ends
+        })
+        .unwrap_or(text.len())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Relocation, rename_project};
+    use super::{Relocation, rename_project, rename_values};
 
     #[test]
     fn only_the_whole_name_is_changed() {
@@ -141,6 +179,14 @@ mod tests {
         // The new name may hold the old one.
         let once = rename_project("o/r#5", "o/r", "o/r-2");
         assert_eq!(rename_project(&once, "o/r", "o/r-2"), "o/r-2#5");
+    }
+
+    #[test]
+    fn only_a_whole_value_of_a_record_is_changed() {
+        let text = r#"{"of": "o/r#5", "on": ["o/r", "o/r!7", "o/r@keep", "o/r@a\"b"], "o/r#5": 1, "why": "in o/r#5", "says": "\"o/r\"", "not": ["o/r-2", "o/r#x"]}"#;
+        let wanted = r#"{"of": "n/w#5", "on": ["n/w", "n/w!7", "n/w@keep", "n/w@a\"b"], "n/w#5": 1, "why": "in o/r#5", "says": "\"o/r\"", "not": ["o/r-2", "o/r#x"]}"#;
+        assert_eq!(rename_values(text, "o/r", "n/w"), wanted);
+        assert_eq!(rename_values(wanted, "o/r", "n/w"), wanted);
     }
 
     #[test]

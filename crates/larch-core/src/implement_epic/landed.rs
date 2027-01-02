@@ -1040,7 +1040,9 @@ impl Landed {
             .into_iter()
             .filter_map(|(name, differs)| differs.then_some(name))
             .collect();
-        kept.within = kept.within.take().or(now.within);
+        // Without its commits nothing had shown that the other PR has them.
+        let within = kept.within.take().filter(|_| known || gone);
+        kept.within = within.or(now.within);
         kept.reviewed = kept.reviewed.take().or(now.reviewed);
         kept.head = kept.head.take().or(now.head);
         kept.last = kept.last.take().or(now.last);
@@ -2111,6 +2113,29 @@ mod tests {
         kept[0].seen.clone_from(&landed.targets[0].seen);
         new.adopt(landed.clone());
         assert_eq!((&new.targets, &new.landings), (&kept, &landed.landings));
+    }
+
+    /// A record of an earlier look can have the landing within a PR that lacks its commit.
+    #[test]
+    fn what_a_pr_came_in_with_is_taken_back() {
+        let mut repo = Repo::default();
+        let base = repo.on("", "base", EPIC, &[("o", "0")]);
+        let own = repo.on(&base, "own", EPIC, &[("b", "2")]);
+        let inner = repo.on(&base, "inner", ["owner", "forge"], &[("b", "2")]);
+        let work = Merged {
+            branch: "top".to_owned(),
+            ..merged(2, &own, &inner, &inner)
+        };
+        let mut landed = Landed::default();
+        let wrong = Merged {
+            outer: Some(("a/app#1".to_owned(), base)),
+            ..work.clone()
+        };
+        landed.add(&repo, &[&wrong]).expect("recorded");
+        assert_eq!(landed.counted().count(), 0);
+        landed.add(&repo, &[&work]).expect("read again");
+        let counted: Vec<&str> = landed.counted().map(|it| it.pr.as_str()).collect();
+        assert_eq!(counted, ["a/app#2"]);
     }
 
     /// A PR into another's branch is recorded before that one is known.

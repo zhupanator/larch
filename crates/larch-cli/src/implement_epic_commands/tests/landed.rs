@@ -463,6 +463,63 @@ pub(super) mod landed_tests {
         assert!(landed.target(app, "main").is_some());
     }
 
+    /// A PR from the branch that another one goes into has that one only when it merged
+    /// with its commit. Else the other landed on its own target, and is read there.
+    #[test]
+    fn a_branch_name_hides_no_landing() {
+        for (kind, closed) in [
+            (ForgeKind::GitHub, false),
+            (ForgeKind::GitHub, true),
+            (ForgeKind::GitLab, false),
+        ] {
+            let epic = Epic::new(kind);
+            let app = epic.app();
+            epic.open(app, 14, "main", &[&[("src/t.txt", "e6\n")]]);
+            let commit = epic.on_main(app, "first", &[("src/t.txt", "e6\n")]);
+            epic.merged(app, 14, &commit);
+            // The branch goes on, and another PR goes into it.
+            epic.open(app, 15, "b14", &[&[("src/u.txt", "e7\n")]]);
+            epic.git(app, &["checkout", "-q", "b14"]);
+            let inner = epic.commit(app, "squash 15", &[("src/u.txt", "e7\n")]);
+            epic.git(app, &["checkout", "-q", "main"]);
+            epic.merged(app, 15, &inner);
+            let mut state = epic.looped.world.forge.state();
+            let branch = Branch {
+                head: inner.clone(),
+                protected: false,
+                default: false,
+            };
+            state.branches.insert(format!("{app}:b14"), branch);
+            if closed {
+                // It has the commit, and never merged.
+                let change = state.changes.get_mut(&epic.pr(app, 14)).expect("14");
+                change.state = ChangeState::Closed;
+                change.merge_commit = None;
+                change.head.clone_from(&inner);
+                epic.at_head(app, 14, &inner);
+            }
+            drop(state);
+            let stack = |prs: &[u32]| vec![epic.step("stack", StepKind::Issue, prs)];
+            epic.save(stack(&[14, 15]));
+            let landed = epic.record();
+            let of = |landed: &Landed| landed.get(&epic.pr(app, 15)).expect("15").clone();
+            let landing = of(&landed);
+            assert_eq!(landing.within, None);
+            assert_eq!(landing.range().map(|(_, last)| last), Some(inner.as_str()));
+            assert!(landed.target(app, "b14").is_some());
+
+            // The next PR from the branch brings it on.
+            epic.at_head(app, 16, &inner);
+            let pr = epic.pr(app, 16);
+            epic.looped.world.forge.add_change(&pr, "b14", &inner);
+            let commit = epic.on_main(app, "second", &[("src/u.txt", "e7\n")]);
+            epic.merged(app, 16, &commit);
+            epic.save(stack(&[14, 15, 16]));
+            let landed = epic.record();
+            assert_eq!(of(&landed).within, Some(pr));
+        }
+    }
+
     #[test]
     fn the_epics_lines_come_back_on_github() {
         the_epics_lines_and_no_others(ForgeKind::GitHub);

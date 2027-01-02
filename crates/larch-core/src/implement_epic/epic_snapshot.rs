@@ -16,6 +16,7 @@ pub mod map;
 mod tests;
 
 use super::{
+    deciding,
     forge::ForgeKind,
     going_on::Harm,
     grand_review::{Findings, Reference},
@@ -23,7 +24,7 @@ use super::{
     relocation::rename_project,
     repair_children::repaired_before,
     staging::issues_named,
-    table::StateTable,
+    table::{StateTable, Step},
 };
 use crate::{
     gitlab::GitLabHost,
@@ -993,12 +994,13 @@ pub fn bare_name(id: &ItemId) -> &str {
         .unwrap_or_else(|| id.as_str())
 }
 
-/// What the landing record names of `landing`'s step, but for the file of what its
-/// review left: [`carried_from`] has the items of that one.
+/// What the landing record names of `landing`, whose step has this `row`, but for the file
+/// of what its review left: [`carried_from`] has the items of that one, and with them
+/// what was capped or disputed.
 ///
 /// # Errors
 /// A step without a name.
-pub fn carried_by(landing: &Landing) -> Result<Vec<Carried>, String> {
+pub fn carried_by(landing: &Landing, row: Option<&Step>) -> Result<Vec<Carried>, String> {
     let one = |name: &String| {
         // The name alone tells nobody what to look at.
         let is_unread = name.starts_with("unread:");
@@ -1016,6 +1018,8 @@ pub fn carried_by(landing: &Landing) -> Result<Vec<Carried>, String> {
                 at(&landing.head),
                 at(&landing.last)
             )
+        } else if name.starts_with("alone:") {
+            alone(name, landing, row)
         } else {
             name.clone()
         };
@@ -1026,11 +1030,37 @@ pub fn carried_by(landing: &Landing) -> Result<Vec<Carried>, String> {
             demands: None,
         })
     };
+    let starts = |name: &String, all: &[&str]| all.iter().any(|it| name.starts_with(it));
+    let is_listed = landing.left.iter().any(|it| starts(it, &["remainder:"]));
     let names = landing.left.iter();
     names
-        .filter(|name| !name.starts_with("remainder:"))
+        .filter(|it| !starts(it, &["remainder:"]))
+        .filter(|it| !(is_listed && starts(it, &["capped:", "disputed:"])))
         .map(one)
         .collect()
+}
+
+/// What the step of `landing` settled without a reviewer or the operator, `name` in the
+/// landing record: where, and each decision that its `row` tells.
+fn alone(name: &str, landing: &Landing, row: Option<&Step>) -> String {
+    let prs = row.map_or_else(|| landing.pr.clone(), |row| row.mr.join(", "));
+    let mut told = format!(
+        "{name}: the step {} ({prs}) settled this many findings and questions without a reviewer or the operator",
+        landing.step
+    );
+    let mut decisions = row.into_iter().flat_map(|row| deciding::entries(&row.note));
+    if let Some(first) = decisions.next() {
+        for one in std::iter::once(first).chain(decisions) {
+            told.push_str("\n- ");
+            told.push_str(one);
+        }
+    } else {
+        told.push_str(", and no record tells which");
+    }
+    told.push_str(
+        "\nRead what its PRs changed: this item holds unless something serious is wrong there",
+    );
+    told
 }
 
 /// The item of a `step` whose record names no file of what its review left: nobody
@@ -1171,13 +1201,16 @@ pub fn shown_before(
 }
 
 /// Let `carried` say what a check found wrong there, by the names in its `harms`. An item
-/// with a private harm is private from then on.
+/// with a private harm is private from then on. The check was of the repairs of `cycle`, and
+/// what that cycle hands on may have the same harm already, by its other name.
 ///
 /// # Errors
 /// As [`ItemId::new`].
-pub fn found_wrong(carried: &mut Vec<Carried>, harms: &[Harm]) -> Result<(), String> {
+pub fn found_wrong(carried: &mut Vec<Carried>, harms: &[Harm], cycle: u8) -> Result<(), String> {
     for harm in harms {
-        let id = if harm.private {
+        let is_it = |it: &Carried| is_harm(&it.id, &harm.defect, cycle);
+        let is_private = |it: &Carried| is_it(it) && is_kept_private(&it.id);
+        let id = if harm.private || carried.iter().any(is_private) {
             kept_private(&harm.defect)?
         } else {
             harm.defect.clone()
@@ -1187,8 +1220,12 @@ pub fn found_wrong(carried: &mut Vec<Carried>, harms: &[Harm]) -> Result<(), Str
             severity: harm.severity,
             why: harm.why.clone(),
         });
-        if let Some(known) = carried.iter_mut().find(|it| it.id == harm.defect) {
-            (known.id, known.what) = (id, what);
+        let own = carried
+            .iter()
+            .position(|it| bare_name(&it.id) == bare_name(&harm.defect));
+        if let Some(at) = own.or_else(|| carried.iter().position(is_it)) {
+            (carried[at].id, carried[at].what) = (id.clone(), what);
+            carried.retain(|it| it.id == id || !is_it(it));
         } else {
             carried.push(Carried {
                 id,
